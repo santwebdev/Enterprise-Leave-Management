@@ -1,0 +1,48 @@
+import 'dotenv/config';
+import path from 'node:path';
+import { z } from 'zod';
+const schema = z.object({
+    HOST: z.string().default('127.0.0.1'),
+    PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+    APP_ORIGIN: z.url().default('http://localhost:3000'),
+    APP_TIMEZONE: z.string().default('Asia/Kolkata'),
+    DATABASE_PATH: z.string().default('./data/leave-management.sqlite'),
+    BACKUP_DIR: z.string().default('./backups'),
+    SESSION_HOURS: z.coerce.number().int().min(1).max(24).default(8),
+    TLS_CERT_PATH: z.string().default(''),
+    TLS_KEY_PATH: z.string().default(''),
+});
+export function readConfig(env = process.env) {
+    const value = schema.parse(env);
+    new Intl.DateTimeFormat('en', { timeZone: value.APP_TIMEZONE }).format();
+    if (Boolean(value.TLS_CERT_PATH) !== Boolean(value.TLS_KEY_PATH)) {
+        throw new Error('Set both TLS_CERT_PATH and TLS_KEY_PATH.');
+    }
+    const tls = Boolean(value.TLS_CERT_PATH);
+    const origin = new URL(value.APP_ORIGIN);
+    if (origin.origin !== value.APP_ORIGIN)
+        throw new Error('APP_ORIGIN must contain only scheme, host and port.');
+    if (tls !== (origin.protocol === 'https:'))
+        throw new Error('APP_ORIGIN scheme must match TLS configuration.');
+    if (!['http:', 'https:'].includes(origin.protocol))
+        throw new Error('Use an HTTP or HTTPS origin.');
+    if (!['127.0.0.1', 'localhost', '::1'].includes(value.HOST) && !tls) {
+        throw new Error('Wi-Fi access requires TLS certificates. See docs/WINDOWS-SETUP.md.');
+    }
+    const databasePath = path.resolve(value.DATABASE_PATH);
+    const backupDir = path.resolve(value.BACKUP_DIR);
+    for (const privatePath of [databasePath, backupDir, ...(tls ? [path.resolve(value.TLS_KEY_PATH)] : [])]) {
+        for (const publicDir of [path.resolve('dist/client'), path.resolve('public')]) {
+            const relative = path.relative(publicDir, privatePath);
+            if (relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))) {
+                throw new Error('Database, backups, and TLS private keys must stay outside public folders.');
+            }
+        }
+    }
+    return {
+        host: value.HOST, port: value.PORT, origin: value.APP_ORIGIN,
+        timezone: value.APP_TIMEZONE, databasePath,
+        backupDir, sessionHours: value.SESSION_HOURS,
+        tls, certPath: path.resolve(value.TLS_CERT_PATH), keyPath: path.resolve(value.TLS_KEY_PATH),
+    };
+}
