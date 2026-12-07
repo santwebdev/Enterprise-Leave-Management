@@ -1,0 +1,190 @@
+import { test, expect, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+const password = 'Browser-test-password-123';
+async function login(page: Page, email: string, pass = password) {
+  await page.goto('/');
+  await page.getByLabel('Work email', { exact: true }).fill(email);
+  await page.getByLabel('Password', { exact: true }).fill(pass);
+  await page.getByRole('button', { name: 'Sign in →', exact: true }).click();
+}
+async function nav(page: Page, name: string) {
+  await page.getByRole('navigation').getByRole('button', { name, exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+}
+const plusDays = (date: string, days: number) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
+
+test('HR, manager, and employee complete policy, account, leave, WFH, clock, shift and reporting workflows', async ({ browser }, testInfo) => {
+  const options = { baseURL: 'http://127.0.0.1:4180' };
+  const contexts = await Promise.all([browser.newContext(options), browser.newContext(options), browser.newContext(options), browser.newContext(options)]);
+  const [hr, manager, employee, newcomer] = await Promise.all(contexts.map(c => c.newPage()));
+  const errors: string[] = [];
+  for (const page of [hr, manager, employee, newcomer]) page.on('pageerror', error => errors.push(error.message));
+  try {
+    await login(hr, 'hr@example.test');
+    await nav(hr, 'Policies');
+    for (const field of ['Annual leave', 'Sick leave', 'Casual leave', 'Work from home']) await hr.getByLabel(`${field} allowance (days / year)`, { exact: true }).fill('20');
+    await hr.getByLabel('Sun', { exact: true }).check();
+    await hr.getByLabel('Sat', { exact: true }).check();
+    await hr.getByRole('button', { name: 'Save policy', exact: true }).click();
+    await expect(hr.getByRole('button', { name: 'Save policy', exact: true })).toBeEnabled();
+    const configuration = await (await hr.request.get('/api/configuration')).json();
+    expect(configuration.policies[0].configured).toBe(1);
+    const today = configuration.today as string;
+    const leaveDate = plusDays(today, 14), shiftDate = plusDays(today, 1);
+
+    await nav(hr, 'People');
+    await hr.getByRole('button', { name: '+ Add employee', exact: true }).click();
+    await hr.getByLabel('Full name', { exact: true }).fill('New Browser Employee');
+    await hr.getByLabel('Employee code', { exact: true }).fill('NEW1');
+    await hr.getByLabel('Work email', { exact: true }).fill('new@example.test');
+    await hr.getByRole('combobox', { name: 'Department', exact: true }).selectOption('1');
+    await hr.getByRole('combobox', { name: 'Reporting manager', exact: true }).selectOption('2');
+    await hr.getByLabel('Temporary password', { exact: true }).fill(password);
+    await hr.getByRole('button', { name: 'Save employee', exact: true }).click();
+    await expect(hr.getByRole('row').filter({ hasText: 'new@example.test' })).toBeVisible();
+    await login(newcomer, 'new@example.test');
+    await expect(newcomer.getByRole('heading', { name: 'Make this account yours' })).toBeVisible();
+    await newcomer.getByLabel('Current password', { exact: true }).fill(password);
+    await newcomer.getByLabel('New password', { exact: true }).fill('Changed-browser-password-456');
+    await newcomer.getByLabel('Confirm new password', { exact: true }).fill('Changed-browser-password-456');
+    await newcomer.getByRole('button', { name: 'Change password', exact: true }).click();
+    await expect(newcomer.getByRole('heading', { name: 'Hello, New' })).toBeVisible();
+    await expect(newcomer.getByRole('navigation').getByRole('button', { name: 'Policies', exact: true })).toHaveCount(0);
+
+    await login(employee, 'employee@example.test');
+    await nav(employee, 'Leave & WFH');
+    await employee.getByLabel('Start date', { exact: true }).fill(leaveDate);
+    await employee.getByLabel('End date', { exact: true }).fill(leaveDate);
+    await employee.getByLabel('Reason', { exact: true }).fill('Browser annual request');
+    await employee.getByRole('button', { name: 'Submit request', exact: true }).click();
+    const annualRow = employee.getByRole('row').filter({ hasText: 'Browser annual request' });
+    await expect(annualRow).toContainText('PENDING');
+    await expect(employee.locator('.balance').filter({ hasText: 'Annual leave' })).toContainText('19');
+    await login(manager, 'manager@example.test');
+    await nav(manager, 'Approvals');
+    await manager.getByRole('row').filter({ hasText: 'Browser annual request' }).getByRole('button', { name: 'Approve', exact: true }).click();
+    await manager.getByRole('button', { name: 'Confirm approve', exact: true }).click();
+    await expect(manager.getByRole('row').filter({ hasText: 'Browser annual request' })).toHaveCount(0);
+    await employee.getByRole('button', { name: '↻ Refresh', exact: true }).click();
+    await expect(annualRow).toContainText('APPROVED');
+    await annualRow.getByRole('button', { name: 'Cancel request', exact: true }).click();
+    await employee.getByLabel('Comment / reason', { exact: true }).fill('Changed browser plans');
+    await employee.getByRole('button', { name: 'Confirm cancel', exact: true }).click();
+    await expect(annualRow).toContainText('CANCEL PENDING');
+    await manager.getByRole('button', { name: '↻ Refresh', exact: true }).click();
+    await manager.getByRole('row').filter({ hasText: 'Browser annual request' }).getByRole('button', { name: 'Approve cancellation', exact: true }).click();
+    await manager.getByRole('button', { name: 'Confirm approve', exact: true }).click();
+    await expect(manager.getByRole('row').filter({ hasText: 'Browser annual request' })).toHaveCount(0);
+    await employee.getByRole('button', { name: '↻ Refresh', exact: true }).click();
+    await expect(annualRow).toContainText('CANCELLED');
+
+    await employee.getByRole('combobox', { name: 'Request type', exact: true }).selectOption('WFH');
+    await employee.getByLabel('Start date', { exact: true }).fill(today);
+    await employee.getByLabel('End date', { exact: true }).fill(today);
+    await employee.getByLabel('Reason', { exact: true }).fill('Browser home request');
+    await employee.getByRole('button', { name: 'Submit request', exact: true }).click();
+    await expect(employee.getByRole('row').filter({ hasText: 'Browser home request' })).toContainText('PENDING');
+    await nav(employee, 'Attendance');
+    await employee.getByRole('combobox', { name: 'Work location', exact: true }).selectOption('HOME');
+    await employee.getByRole('button', { name: 'Clock in', exact: true }).click();
+    await expect(employee.getByRole('heading', { name: 'You are clocked in' })).toBeVisible();
+    await expect(employee.getByRole('row').filter({ hasText: today })).toContainText('PENDING');
+    await manager.getByRole('button', { name: '↻ Refresh', exact: true }).click();
+    await manager.getByRole('row').filter({ hasText: 'Browser home request' }).getByRole('button', { name: 'Approve', exact: true }).click();
+    await manager.getByRole('button', { name: 'Confirm approve', exact: true }).click();
+    await expect(manager.getByRole('row').filter({ hasText: 'Browser home request' })).toHaveCount(0);
+    await employee.getByRole('button', { name: '↻ Refresh', exact: true }).click();
+    await expect(employee.getByRole('row').filter({ hasText: today })).toContainText('APPROVED');
+    await employee.getByRole('button', { name: 'Clock out', exact: true }).click();
+    await expect(employee.getByRole('heading', { name: 'Ready for your workday?' })).toBeVisible();
+
+    await nav(manager, 'Schedule');
+    await manager.getByLabel('Template name', { exact: true }).fill('Browser General');
+    await manager.getByLabel('Start time', { exact: true }).fill('09:00');
+    await manager.getByLabel('End time', { exact: true }).fill('17:00');
+    await manager.getByRole('button', { name: 'Create template', exact: true }).click();
+    await expect(manager.getByRole('combobox', { name: 'Shift template', exact: true }).getByRole('option', { name: 'Browser General (09:00–17:00)' })).toHaveCount(1);
+    await manager.getByRole('combobox', { name: 'Employee', exact: true }).selectOption('3');
+    await manager.getByRole('combobox', { name: 'Shift template', exact: true }).selectOption({ label: 'Browser General (09:00–17:00)' });
+    await manager.getByLabel('Starting date', { exact: true }).fill(shiftDate);
+    await manager.getByLabel('Assignment / modification reason', { exact: true }).fill('Browser coverage');
+    await manager.getByRole('button', { name: 'Assign shift', exact: true }).click();
+    await expect(manager.getByRole('row').filter({ hasText: 'Browser coverage' })).toBeVisible();
+    await manager.getByRole('row').filter({ hasText: 'Browser coverage' }).getByRole('button', { name: 'Modify', exact: true }).click();
+    await manager.getByLabel('Assignment / modification reason', { exact: true }).fill('Browser modified coverage');
+    await manager.getByRole('button', { name: 'Save new version', exact: true }).click();
+    await expect(manager.getByRole('row').filter({ hasText: 'Browser modified coverage' })).toBeVisible();
+    await manager.getByLabel('Include modification history', { exact: true }).check();
+    await expect(manager.getByRole('row').filter({ hasText: 'Superseded' })).toHaveCount(1);
+    await nav(employee, 'Schedule');
+    await expect(employee.getByRole('row').filter({ hasText: 'Browser modified coverage' })).toContainText('Team Employee');
+
+    await nav(manager, 'Reports');
+    await expect(manager.getByRole('button', { name: 'Team Employee', exact: true })).toBeVisible();
+    await expect(manager.getByRole('button', { name: 'Other Team Employee', exact: true })).toHaveCount(0);
+    const downloadPromise = manager.waitForEvent('download');
+    await manager.getByRole('link', { name: 'Download CSV', exact: true }).click();
+    const download = await downloadPromise;
+    const csv = await readFile((await download.path())!, 'utf8');
+    expect(csv).toContain('Team Employee'); expect(csv).not.toContain('Other Team Employee');
+    await manager.getByRole('button', { name: 'Team Employee', exact: true }).click();
+    await expect(manager.getByRole('heading', { name: /Daily records · Team Employee/ })).toBeVisible();
+    await manager.screenshot({ path: testInfo.outputPath('monthly-report.png'), fullPage: true });
+    expect(errors).toEqual([]);
+  } finally { await Promise.all(contexts.map(c => c.close())); }
+});
+
+test('employee views fit a phone viewport and keep administrative screens hidden', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, 'employee@example.test');
+  await expect(page.getByRole('heading', { name: 'Hello, Team' })).toBeVisible();
+  await nav(page, 'Leave & WFH');
+  await expect(page.getByRole('heading', { name: 'Your leave balances' })).toBeVisible();
+  await expect(page.getByRole('navigation').getByRole('button', { name: 'Approvals', exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('mobile-leave.png'), fullPage: true });
+});
+
+test('HR maintains department calendars, holidays, and recorded balance adjustments through the screens', async ({ page }) => {
+  await login(page, 'hr@example.test');
+  await nav(page, 'Policies');
+  const configuration = await (await page.request.get('/api/configuration')).json();
+  const holiday = plusDays(configuration.today, 2);
+  await page.getByLabel('Calendar name', { exact: true }).fill('Browser regional calendar');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Holiday calendar', exact: true }).getByRole('option', { name: 'Browser regional calendar' })).toHaveCount(1);
+  await page.getByRole('combobox', { name: 'Policy scope', exact: true }).selectOption('1');
+  await page.getByRole('combobox', { name: 'Holiday calendar', exact: true }).selectOption({ label: 'Browser regional calendar' });
+  for (const field of ['Annual leave', 'Sick leave', 'Casual leave', 'Work from home']) await page.getByLabel(`${field} allowance (days / year)`, { exact: true }).fill('8.5');
+  await page.getByRole('button', { name: 'Save policy', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Remove override / inherit default', exact: true })).toBeVisible();
+  const holidayForm = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Add a holiday', exact: true }) });
+  await holidayForm.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption({ label: 'Browser regional calendar' });
+  await holidayForm.getByLabel('Date', { exact: true }).fill(holiday);
+  await holidayForm.getByLabel('Holiday name', { exact: true }).fill('Browser regional holiday');
+  await holidayForm.getByRole('button', { name: 'Add holiday', exact: true }).click();
+  const holidayList = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Holiday list', exact: true }) });
+  await holidayList.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption({ label: 'Browser regional calendar' });
+  await holidayList.getByLabel('Year', { exact: true }).fill(holiday.slice(0, 4));
+  await expect(holidayList.locator('.list-row').filter({ hasText: 'Browser regional holiday' })).toBeVisible();
+  const adjustment = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Adjust an employee’s balance', exact: true }) });
+  await adjustment.getByRole('combobox', { name: 'Employee', exact: true }).selectOption('3');
+  await adjustment.getByLabel('Year', { exact: true }).fill('2031');
+  await adjustment.getByRole('combobox', { name: 'Leave type', exact: true }).selectOption('CASUAL');
+  await adjustment.getByLabel('Days to add (+) or remove (−)', { exact: true }).fill('1.5');
+  await adjustment.getByLabel('Recorded reason', { exact: true }).fill('Browser HR adjustment');
+  await adjustment.getByRole('button', { name: 'Record adjustment', exact: true }).click();
+  await expect(adjustment.getByRole('button', { name: 'Record adjustment', exact: true })).toBeEnabled();
+  await nav(page, 'Approvals');
+  await page.getByRole('combobox', { name: 'Employee', exact: true }).selectOption('3');
+  await page.getByLabel('Year', { exact: true }).fill('2031');
+  await expect(page.locator('.balance').filter({ hasText: 'Casual leave' })).toContainText('10');
+  await expect(page.getByText('Browser HR adjustment', { exact: true })).toBeVisible();
+  await nav(page, 'Policies');
+  const list = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Holiday list', exact: true }) });
+  await list.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption({ label: 'Browser regional calendar' });
+  await list.getByLabel('Year', { exact: true }).fill(holiday.slice(0, 4));
+  await list.locator('.list-row').filter({ hasText: 'Browser regional holiday' }).getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(list.locator('.list-row').filter({ hasText: 'Browser regional holiday' })).toHaveCount(0);
+});
