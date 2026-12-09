@@ -25,7 +25,7 @@ let stopping = false;
 let backingUp: Promise<unknown> | undefined;
 function scheduledBackup() {
   if (backingUp) return;
-  backingUp = backup(db, config).then(file => console.log(`Backup saved: ${file}`))
+  backingUp = backup(db, config).then(file => console.log(`Backup saved: ${file}${config.backupCopyDir ? `; copy saved in ${config.backupCopyDir}` : ''}`))
     .catch(error => console.error('Backup failed:', error)).finally(() => { backingUp = undefined; });
 }
 // Back up on startup and every 24 hours while the host is running.

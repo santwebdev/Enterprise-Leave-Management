@@ -1,6 +1,6 @@
 # Implementation checklist
 
-Source: `Enterprise Leave Management System.md`. Work paused at the user’s request after completing the modules already started: leave/WFH, policies, attendance, shifts, and reporting. Checked items are implemented; remaining acceptance and target-host deployment checks are listed below. No new feature work should begin until requested.
+Source: `Enterprise Leave Management System.md` (identical to the local `scripts/reports/app-Plan.md`). Implementation resumed on 9 December 2026. Core leave/WFH, policy, attendance, shift, and reporting modules were already integrated. Follow-up work adds backup and Windows startup tooling and removes the 31-day limit on attendance-alert catch-up. Checked items are implemented; user acceptance and target-host deployment checks remain open.
 
 ## Foundation
 
@@ -39,6 +39,8 @@ Source: `Enterprise Leave Management System.md`. Work paused at the user’s req
 - [x] Shift templates, assignments, modification history, team schedules, and conflicts.
 - [x] Associate overnight work with the shift’s starting date.
 - [x] Missing-attendance checks excluding holidays, nonworking days, and approved leave.
+- [x] Persist per-employee attendance-alert progress and catch up historical missing workdays after long outages, with atomic notifications and deduplication.
+- [x] Preserve recent-date rechecks for leave/calendar corrections and overnight grace periods; migrate version-two databases without losing existing records.
 - [x] Attendance exception and shift notification workflows.
 
 ## Reporting and full acceptance
@@ -55,12 +57,16 @@ Source: `Enterprise Leave Management System.md`. Work paused at the user’s req
 - [x] Windows setup/start/backup/restore scripts; paths with spaces supported.
 - [x] Default loopback binding and direct HTTPS support for LAN access.
 - [x] Startup/daily online SQLite backup and validated restore with pre-restore backup/session revocation.
+- [x] Verify self-contained snapshots before publishing, with an optional verified second destination.
+- [x] Optional retention cleanup after successful backup/copy; preserve recovery points during restore.
+- [x] Install/remove a current-user Windows logon startup task, with startup transcripts and preview support.
+- [x] Add backup failure/retention tests and a Windows CI startup-registration smoke test.
 - [x] Windows setup, recovery, and short user guides.
 - [x] Integration tests and Windows/Linux CI configuration.
 - [ ] Run the Windows CI workflow and verify first-run PowerShell setup interactively on Windows 11.
 - [ ] Verify trusted HTTPS access from a second Wi-Fi device on the target network.
 - [ ] Verify host restart/logon behavior and restore a real target-host backup.
-- [ ] Agree backup retention, off-device copy location, and maintenance owner.
+- [ ] Configure the agreed backup retention, off-device copy location, and maintenance owner on the target host.
 
 ## API implemented now
 
@@ -104,11 +110,13 @@ Accounts with a temporary password can only read their identity, change their pa
 | POST | `/api/attendance/clock-in`, `/api/attendance/clock-out` | Current employee’s clock events |
 | GET | `/api/reports/monthly`, `/api/reports/monthly.csv` | Scoped monthly reports, daily details, and CSV |
 
-## Resume point
+## Current validation and handover
 
-- Validation at pause: production build/type checks, 28 integration tests, and three Chrome browser acceptance tests passed.
-- Preserve the implemented modules; no feature module is intentionally left half-built.
-- Review the user guide’s demonstration walkthrough with the user.
-- Run the configured Windows CI and validate setup, LAN HTTPS, startup, and restore on the intended Windows computer. These have not been verified on a Windows host in this session.
-- Agree backup retention, an off-device backup destination, and the maintenance owner.
-- At the implementation pause, the workspace had no Git baseline for identifying unrelated changes. Obsolete foundation-only UI messages have been removed; changes are scoped to this application.
+- Previous milestone: production build/type checks, 28 integration tests, and three Chrome browser acceptance tests passed.
+- Backup work adds six automated backup/configuration tests and extends restore coverage to preserve an expired source snapshot when retention is configured. Attendance work adds four regression tests for long-outage catch-up, atomic progress, recent-date rechecks, and version-two migration, and extends the real-server startup check to historical attendance.
+- Validated on 9 December 2026: production build and type checks and all 38 integration tests passed on macOS. The three Chrome browser acceptance tests also passed. API/browser checks required loopback access outside the restricted sandbox.
+- Windows CI now checks task registration, quoted paths with spaces, limited interactive identity, preview behavior, duplicate protection, and task removal without launching the app. It still needs to run remotely.
+- Review the user guide’s demonstration walkthrough with the user for final acceptance.
+- Validate first setup, LAN HTTPS, logon startup, and restore on the intended Windows computer. These cannot be verified on this macOS host.
+- Configure retention and the separate backup destination, assign the maintenance owner, and test a real off-device restore.
+- Git excludes the unrelated local academic report generator under `scripts/reports/`, environment overrides, private database/certificate files, generated output, and local caches. The local report files are preserved.

@@ -25,6 +25,10 @@ jobs:
             [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$ParseErrors) | Out-Null
             if ($ParseErrors) { throw ($ParseErrors | Out-String) }
           }
+      - name: Check Windows logon startup registration
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\tests\windows\startup.ps1
   browser:
     runs-on: ubuntu-latest
     steps:

@@ -1,6 +1,16 @@
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 
+function Get-StartupTaskName {
+    # Distinguish separate installations without putting account details in task names.
+    $Hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $Bytes = [System.Text.Encoding]::UTF8.GetBytes($ProjectRoot.ToLowerInvariant())
+        $Suffix = ([System.BitConverter]::ToString($Hasher.ComputeHash($Bytes))).Replace('-', '').Substring(0, 12)
+        return "LeaveManagement-$Suffix"
+    } finally { $Hasher.Dispose() }
+}
+
 function Test-NodeInstallation {
     if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) {
         throw 'Install Node.js 24 LTS for Windows, reopen PowerShell, and try again. https://nodejs.org/en/download'

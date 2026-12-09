@@ -62,7 +62,8 @@ async function main() {
       if (existsSync(config.databasePath)) {
         const current = openDatabase(config.databasePath);
         try {
-          console.log(`Pre-restore backup: ${await backup(current, config)}`);
+          // Preserve the selected restore source and every recovery point during restore.
+          console.log(`Pre-restore backup: ${await backup(current, { ...config, backupRetentionDays: 0 })}`);
           current.pragma('wal_checkpoint(TRUNCATE)');
         } finally { current.close(); }
       }

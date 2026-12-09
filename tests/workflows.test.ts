@@ -18,6 +18,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createServer, type AddressInfo } from 'node:net';
+import { schemaVersion } from '../server/migrations.js';
 
 const timezone = 'Asia/Kolkata';
 const password = 'Workflow-password-123';
@@ -221,6 +222,77 @@ test('missing attendance excludes holidays and approved leave but includes appro
   } finally { db.close(); }
 });
 
+test('attendance catch-up survives restart and a multi-year outage without losing exclusions or duplicating alerts', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'leave-attendance-catchup-'));
+  const { db, employee, manager } = fixture();
+  try {
+    db.prepare("UPDATE policies SET weekdays='[0,1,2,3,4,5,6]'").run();
+    db.prepare("INSERT INTO holidays(calendar_id,date,name) VALUES (1,'2030-02-04','Holiday')").run();
+    const leave = submitRequest(db, employee, input({ start_date: '2030-02-05', end_date: '2030-02-05' }), timezone, before);
+    decideRequest(db, manager, leave.id, 'APPROVE', '', timezone, before);
+    const wfh = submitRequest(db, employee, input({ type: 'WFH', start_date: '2030-02-08', end_date: '2030-02-08' }), timezone, before);
+    decideRequest(db, manager, wfh.id, 'APPROVE', '', timezone, before);
+    const status = db.prepare("INSERT INTO audit_logs(actor_id,action,entity,entity_id,details,created_at) VALUES (1,'EMPLOYEE_UPDATED','employees',3,?,?)");
+    status.run('{"active":false}', '2030-02-06T00:00:00Z');
+    status.run('{"active":true}', '2030-02-08T00:00:00Z');
+    clockIn(db, employee, 'OFFICE', timezone, new Date('2030-02-09T04:00:00Z'));
+    clockOut(db, employee, new Date('2030-02-09T12:00:00Z'));
+    runAttendanceAlerts(db, timezone, new Date('2030-01-10T04:00:00Z'));
+    const filename = path.join(directory, 'app.sqlite');
+    await db.backup(filename);
+    const restarted = openDatabase(filename);
+    try {
+      const now = new Date('2032-03-20T04:00:00Z');
+      assert.ok(runAttendanceAlerts(restarted, timezone, now) > 0);
+      const alerts = restarted.prepare("SELECT date FROM exception_alerts WHERE employee_id=3 AND kind='MISSING'").all() as { date: string }[];
+      const dates = new Set(alerts.map(row => row.date));
+      for (const date of ['2029-01-01', '2030-02-03', '2030-02-08', '2030-12-31', '2031-01-01', '2032-02-29', '2032-03-19']) assert.ok(dates.has(date), date);
+      for (const date of ['2028-12-31', '2030-02-04', '2030-02-05', '2030-02-06', '2030-02-07', '2030-02-09', '2032-03-20']) assert.equal(dates.has(date), false, date);
+      const message = 'Missing attendance for 2030-02-03. Contact your reporting manager if this is incorrect.';
+      assert.equal((restarted.prepare('SELECT COUNT(*) n FROM notifications WHERE employee_id=3 AND message=?').get(message) as { n: number }).n, 1);
+      assert.ok(restarted.prepare('SELECT id FROM notifications WHERE employee_id=2 AND message=?').get(`${employee.name}: missing attendance for 2030-02-03.`));
+      const total = (restarted.prepare('SELECT COUNT(*) n FROM notifications').get() as { n: number }).n;
+      assert.equal(runAttendanceAlerts(restarted, timezone, now), 0);
+      assert.equal((restarted.prepare('SELECT COUNT(*) n FROM notifications').get() as { n: number }).n, total);
+      assert.equal((restarted.prepare('SELECT checked_through FROM attendance_alert_progress WHERE employee_id=3').get() as { checked_through: string }).checked_through, '2032-03-19');
+    } finally { restarted.close(); }
+  } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('attendance catch-up checkpoints roll back with notifications when delivery fails', () => {
+  const { db } = fixture();
+  try {
+    db.exec(`CREATE TRIGGER fail_attendance_notice BEFORE INSERT ON notifications
+      WHEN NEW.message LIKE '%missing attendance%' BEGIN SELECT RAISE(ABORT,'Notification failed'); END`);
+    const now = new Date('2030-01-10T04:00:00Z');
+    assert.throws(() => runAttendanceAlerts(db, timezone, now), /Notification failed/);
+    for (const table of ['attendance_alert_progress', 'exception_alerts', 'notifications']) {
+      assert.equal((db.prepare(`SELECT COUNT(*) n FROM ${table}`).get() as { n: number }).n, 0, table);
+    }
+    db.exec('DROP TRIGGER fail_attendance_notice');
+    assert.ok(runAttendanceAlerts(db, timezone, now) > 0);
+    assert.equal(runAttendanceAlerts(db, timezone, now), 0);
+  } finally { db.close(); }
+});
+
+test('attendance progress revisits recent leave corrections and overnight shifts after their grace period', () => {
+  const { db, employee, manager, hr } = fixture();
+  try {
+    const leave = submitRequest(db, employee, input(), timezone, before);
+    decideRequest(db, manager, leave.id, 'APPROVE', '', timezone, before);
+    db.prepare("INSERT INTO shift_templates(id,name,start_time,end_time) VALUES (1,'Night','22:00','06:00')").run();
+    saveShift(db, manager, { employee_id: 3, template_id: 1, date: '2030-01-08', reason: 'Night duty' }, timezone, undefined, before);
+    runAttendanceAlerts(db, timezone, new Date('2030-01-09T00:30:00Z')); // 06:00 IST, before grace ends.
+    const hasAlert = (date: string) => Boolean(db.prepare("SELECT date FROM exception_alerts WHERE employee_id=3 AND date=? AND kind='MISSING'").get(date));
+    assert.equal(hasAlert('2030-01-07'), false);
+    assert.equal(hasAlert('2030-01-08'), false);
+    correctRequest(db, hr, leave.id, 'Employee did not take leave');
+    runAttendanceAlerts(db, timezone, new Date('2030-01-09T01:30:00Z')); // 07:00 IST, exactly at deadline.
+    assert.equal(hasAlert('2030-01-07'), true);
+    assert.equal(hasAlert('2030-01-08'), true);
+  } finally { db.close(); }
+});
+
 test('reports reconcile clock, leave, WFH, and missing records and escape CSV formulas', () => {
   const { db, employee, manager } = fixture();
   try {
@@ -310,7 +382,7 @@ test('a foundation-version backup upgrades on restore without losing employee ac
     const legacy = openDatabase(source);
     try {
       legacy.pragma('foreign_keys=OFF');
-      for (const table of ['clock_events', 'attendance', 'shift_assignments', 'shift_templates', 'exception_alerts', 'request_days', 'requests', 'balance_adjustments', 'leave_accounts', 'holidays', 'policy_allowances', 'policies', 'holiday_calendars', 'leave_types']) legacy.exec(`DROP TABLE ${table}`);
+      for (const table of ['attendance_alert_progress', 'clock_events', 'attendance', 'shift_assignments', 'shift_templates', 'exception_alerts', 'request_days', 'requests', 'balance_adjustments', 'leave_accounts', 'holidays', 'policy_allowances', 'policies', 'holiday_calendars', 'leave_types']) legacy.exec(`DROP TABLE ${table}`);
       legacy.pragma('user_version=1');
     } finally { legacy.close(); }
     await promisify(execFile)(process.execPath, ['--import', 'tsx', 'server/cli.ts', 'restore', source], {
@@ -318,7 +390,7 @@ test('a foundation-version backup upgrades on restore without losing employee ac
     });
     const restored = openDatabase(target);
     try {
-      assert.equal(restored.pragma('user_version', { simple: true }), 2);
+      assert.equal(restored.pragma('user_version', { simple: true }), schemaVersion);
       assert.equal((restored.prepare('SELECT COUNT(*) n FROM employees').get() as { n: number }).n, 5);
       assert.equal((restored.prepare('SELECT password_hash FROM employees WHERE id=1').get() as { password_hash: string }).password_hash, hash);
       assert.equal((restored.prepare('SELECT COUNT(*) n FROM sessions').get() as { n: number }).n, 0);
@@ -327,12 +399,40 @@ test('a foundation-version backup upgrades on restore without losing employee ac
   } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('the real server catches up overdue leave at startup and leaves WFH for manual approval', async () => {
+test('version-two databases upgrade attendance progress without losing existing requests or alerts', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'leave-v2-upgrade-'));
+  const filename = path.join(directory, 'app.sqlite');
+  const { db, employee } = fixture();
+  try {
+    const leave = submitRequest(db, employee, input(), timezone, before);
+    db.prepare("INSERT INTO exception_alerts(employee_id,date,kind) VALUES (3,'2029-01-01','MISSING')").run();
+    await db.backup(filename);
+    const legacy = openDatabase(filename);
+    try { legacy.exec('DROP TABLE attendance_alert_progress; PRAGMA user_version=2;'); }
+    finally { legacy.close(); }
+    const upgraded = openDatabase(filename);
+    const now = new Date('2030-01-10T04:00:00Z');
+    try {
+      assert.equal(upgraded.pragma('user_version', { simple: true }), schemaVersion);
+      assert.equal(getRequest(upgraded, leave.id).status, 'PENDING');
+      assert.equal(balance(upgraded, employee, 2030, 'ANNUAL').pending, 1);
+      assert.ok(runAttendanceAlerts(upgraded, timezone, now) > 0);
+      assert.equal((upgraded.prepare("SELECT COUNT(*) n FROM exception_alerts WHERE employee_id=3 AND date='2029-01-01' AND kind='MISSING'").get() as { n: number }).n, 1);
+      assert.equal(upgraded.pragma('integrity_check', { simple: true }), 'ok');
+    } finally { upgraded.close(); }
+    const reopened = openDatabase(filename);
+    try { assert.equal(runAttendanceAlerts(reopened, timezone, now), 0); }
+    finally { reopened.close(); }
+  } finally { db.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('the real server catches up overdue leave and historical attendance at startup, keeping WFH manual', async () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'leave-startup-'));
   const databasePath = path.join(directory, 'app.sqlite');
   const { db, employee } = fixture();
   const now = new Date(), submitted = new Date(now.getTime() - 169 * 3600000);
   const today = dateInZone(now, timezone);
+  db.prepare('UPDATE employees SET created_at=?').run(new Date(now.getTime() - 400 * 86400000).toISOString());
   // Every weekday is enabled so this test also works when run over a weekend.
   db.prepare("UPDATE policies SET weekdays='[0,1,2,3,4,5,6]'").run();
   const leave = submitRequest(db, employee, input({ start_date: addDays(today, 14), end_date: addDays(today, 14) }), timezone, submitted);
@@ -363,5 +463,10 @@ test('the real server catches up overdue leave at startup and leaves WFH for man
     const requests = await (await fetch(origin + '/api/leave/requests', { headers: { Cookie: cookie } })).json() as { id: number; status: string }[];
     assert.equal(requests.find(r => r.id === leave.id)?.status, 'APPROVED');
     assert.equal(requests.find(r => r.id === wfh.id)?.status, 'PENDING');
+    const observed = openDatabase(databasePath);
+    try {
+      assert.ok(observed.prepare("SELECT date FROM exception_alerts WHERE employee_id=? AND date=? AND kind='MISSING'").get(employee.id, addDays(today, -40)));
+      assert.equal((observed.prepare('SELECT checked_through FROM attendance_alert_progress WHERE employee_id=?').get(employee.id) as { checked_through: string }).checked_through, addDays(today, -1));
+    } finally { observed.close(); }
   } finally { child.kill('SIGTERM'); await exited; rmSync(directory, { recursive: true, force: true }); }
 });

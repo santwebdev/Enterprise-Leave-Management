@@ -9,6 +9,8 @@ const schema = z.object({
   APP_TIMEZONE: z.string().default('Asia/Kolkata'),
   DATABASE_PATH: z.string().default('./data/leave-management.sqlite'),
   BACKUP_DIR: z.string().default('./backups'),
+  BACKUP_COPY_DIR: z.string().trim().default(''),
+  BACKUP_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(0),
   SESSION_HOURS: z.coerce.number().int().min(1).max(24).default(8),
   TLS_CERT_PATH: z.string().default(''),
   TLS_KEY_PATH: z.string().default(''),
@@ -30,7 +32,9 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
   }
   const databasePath = path.resolve(value.DATABASE_PATH);
   const backupDir = path.resolve(value.BACKUP_DIR);
-  for (const privatePath of [databasePath, backupDir, ...(tls ? [path.resolve(value.TLS_KEY_PATH)] : [])]) {
+  const backupCopyDir = value.BACKUP_COPY_DIR ? path.resolve(value.BACKUP_COPY_DIR) : undefined;
+  if (backupCopyDir === backupDir) throw new Error('BACKUP_COPY_DIR must differ from BACKUP_DIR.');
+  for (const privatePath of [databasePath, backupDir, ...(backupCopyDir ? [backupCopyDir] : []), ...(tls ? [path.resolve(value.TLS_KEY_PATH)] : [])]) {
     for (const publicDir of [path.resolve('dist/client'), path.resolve('public')]) {
       const relative = path.relative(publicDir, privatePath);
       if (relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))) {
@@ -41,7 +45,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
   return {
     host: value.HOST, port: value.PORT, origin: value.APP_ORIGIN,
     timezone: value.APP_TIMEZONE, databasePath,
-    backupDir, sessionHours: value.SESSION_HOURS,
+    backupDir, backupCopyDir, backupRetentionDays: value.BACKUP_RETENTION_DAYS, sessionHours: value.SESSION_HOURS,
     tls, certPath: path.resolve(value.TLS_CERT_PATH), keyPath: path.resolve(value.TLS_KEY_PATH),
   };
 }

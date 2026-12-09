@@ -29,7 +29,26 @@ Open **http://localhost:3000**. Use the HR account to create departments and emp
 
 Press **Ctrl+C** to stop. Start again with `Start.ps1`; SQLite preserves data. After changing source, stop the app, run `npm.cmd run build`, and start it again. After dependency changes, run `npm.cmd ci` before rebuilding.
 
-If using Windows Task Scheduler for startup, configure a task under the same Windows user, triggered at logon. The program is `powershell.exe`, arguments are `-NoProfile -File "C:\LeaveManagement\scripts\windows\Start.ps1"`, and “Start in” is the project directory. Test the script interactively first. Disable that task before restoring. Automatic service installation is not included in this increment.
+### Optional startup at logon
+
+After testing `Start.ps1` interactively, stop the application and register startup for your current Windows account:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Install-Startup.ps1 -WhatIf
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Install-Startup.ps1
+```
+
+The script creates a Task Scheduler task named `LeaveManagement-<installation hash>` with a current-user logon trigger, limited privileges, the project working directory, and quoted paths. It does not store a password or start the task immediately. Existing tasks are not overwritten. Tasks have no execution time limit and ignore duplicate task launches. The application database lock also prevents a second application process from using the same database.
+
+At the next logon, the task runs `Start.ps1 -LogToFile`; transcripts go to `logs/startup-*.log`. The account must stay logged in and the host must stay awake. The task uses the host's PowerShell execution policy; ensure the scripts are permitted by your organization. This is a logon task, so it does not provide access before someone signs in. Keep the installation at the same path; remove and reinstall the task before moving it.
+
+Verify the application opens after signing out/in, then check the transcript for startup and backup results. Stop the app with **Ctrl+C in its PowerShell window** before restoring or removing startup. Do not use Task Scheduler's **End** for routine shutdown; forced termination can leave a stale database lock. Once stopped, remove the task with:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Remove-Startup.ps1
+```
+
+Removal supports `-WhatIf` and refuses a running task. Disable the task in Task Scheduler before maintenance if it will remain installed. Protect and periodically clear startup logs; database snapshot retention does not apply to transcripts.
 
 ## 3. Settings
 
@@ -43,6 +62,8 @@ Edit `.env` while the app is stopped. Relative file paths resolve from the proje
 | `APP_TIMEZONE` | `Asia/Kolkata`; display timezone; timestamps use UTC |
 | `DATABASE_PATH` | `./data/leave-management.sqlite` |
 | `BACKUP_DIR` | `./backups`; may point to an existing backup drive |
+| `BACKUP_COPY_DIR` | Empty disables copying; otherwise an existing private directory on a separate disk |
+| `BACKUP_RETENTION_DAYS` | `0` keeps all snapshots; integer `1`–`3650` deletes older application snapshots after successful backup/copy |
 | `SESSION_HOURS` | `8`; absolute session lifetime, maximum 24 |
 | `TLS_CERT_PATH` / `TLS_KEY_PATH` | Both empty for local HTTP, both supplied for HTTPS |
 
@@ -83,7 +104,21 @@ Cookies are HTTP-only, SameSite Strict, and Secure when TLS is enabled. The appl
 
 ## 5. Backups
 
-The server creates a consistent SQLite online backup at startup and every 24 hours while running. It logs success/failure in the server terminal. There is no backup retention cleanup yet: monitor free space and copy validated snapshots to a separate disk. Backups on the same drive do not protect against drive failure.
+The server creates a consistent SQLite online backup at startup and every 24 hours while running. Each snapshot is staged, converted to a self-contained SQLite file, checked with `integrity_check`, and then renamed to its final `leave-<UTC timestamp>-<random suffix>.sqlite` name. It logs success/failure in the server terminal or startup transcript.
+
+For a second copy, first create a private directory on your backup disk, then set, for example:
+
+```dotenv
+BACKUP_DIR=./backups
+BACKUP_COPY_DIR=E:/LeaveManagementBackups
+BACKUP_RETENTION_DAYS=30
+```
+
+The second copy uses the same filename and is verified before being published. The copy directory must already exist and must differ from the primary destination. If it is unavailable, the command reports the saved local path, keeps that snapshot, and skips retention. Reconnect the disk and run a backup again. Copies on the same physical drive do not protect against drive failure; the application cannot determine whether two directories are on separate hardware.
+
+Retention is **disabled by default** (`0`). When enabled, cleanup runs after the backup and any configured copy succeed. It removes regular files matching the application's snapshot naming pattern whose embedded UTC timestamp is older than the configured number of days, in both destinations. It preserves the new snapshots, the active database path, unrelated filenames, directories, and symlinks. Keep these destinations dedicated to this installation; move deliberately retained application snapshots elsewhere or rename them. Partial files left by a power loss are not eligible for retention and can be removed after confirming no backup is running.
+
+Before handover, agree the retention period, off-device destination, backup review schedule, and maintenance owner. Monitor free space when retention is disabled. Periodically restore a copy to a separate test database to verify recovery.
 
 Create an additional backup at any time, including while the server runs:
 
@@ -91,7 +126,7 @@ Create an additional backup at any time, including while the server runs:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Backup.ps1
 ```
 
-The command prints the backup file path. `BACKUP_DIR` chooses its destination. Backups use SQLite’s backup API, including committed WAL content; do not copy only the active `.sqlite` file while the server is running. The database includes password hashes, so restrict backup access.
+The command prints the primary backup file path; a configured copy uses the same filename in `BACKUP_COPY_DIR`. Backups use SQLite’s backup API, including committed WAL content; do not copy only the active `.sqlite` file while the server is running. The database includes password hashes, so restrict backup access.
 
 ## 6. Restore
 
@@ -102,7 +137,7 @@ The command prints the backup file path. `BACKUP_DIR` chooses its destination. B
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Restore.ps1 -BackupFile 'C:\LeaveManagement\backups\leave-EXAMPLE.sqlite'
    ```
 
-3. The command checks integrity/schema, refuses if the server lock exists, stages the restore, saves a pre-restore snapshot of any existing database, restores the backup, and revokes all sessions. Keep the original backup until you have verified the result.
+3. The command checks integrity/schema, refuses if the server lock exists, stages the restore, saves a pre-restore snapshot of any existing database, restores the backup, and revokes all sessions. Retention is disabled for the pre-restore backup so the chosen source and recovery history are preserved. If a configured second destination is unavailable, restore stops before replacing the current database; reconnect it or temporarily clear `BACKUP_COPY_DIR` while stopped. Keep the original backup until you have verified the result.
 4. Start the app, sign in again, and verify employee and department records.
 
 A lock file beside the database prevents simultaneous server/setup/restore operations. If a power loss leaves `data\leave-management.sqlite.lock`, check the PID inside it and use Task Manager to verify the app is stopped **before** deleting that stale lock. Do not delete a live server’s lock. The lock coordinates this application’s tools; close external SQLite editors before a restore.
@@ -123,10 +158,10 @@ A lock file beside the database prevents simultaneous server/setup/restore opera
 
 ## Verification status
 
-Verified in the macOS development workspace: production build and application/test type checks; 28 integration tests; and three Chrome browser acceptance tests covering HR, manager, employee, phone layout, policies, calendars, holidays, balance adjustments, leave/WFH, clocking, shifts, and reports. Recovery tests include restoring a foundation-version backup into the expanded schema and actual startup processing of overdue leave. Initial-HR setup, startup backup, and graceful shutdown have also been checked.
+Verified on 9 December 2026 in the macOS development workspace: production build and application/test type checks; 38 integration tests; and three Chrome browser acceptance tests covering HR, manager, employee, phone layout, policies, calendars, holidays, balance adjustments, leave/WFH, clocking, shifts, and reports. Backup tests cover verified copies, retention, failed copies, and preservation of recovery points. Attendance tests cover multi-year outages, persisted progress, and transaction rollback. Recovery tests also include restoring a foundation-version backup, upgrading version-two data, and actual startup processing of overdue leave and historical missing attendance. Initial-HR setup, startup backup, and graceful shutdown were checked at the previous milestone.
 
 Native Windows execution, firewall rules, device certificate installation, and Task Scheduler need checking on the target Windows host. The supplied Windows CI matrix can verify dependencies, API workflows, recovery, and script parsing when run in GitHub Actions.
 
-Work is paused at the user’s request. The modules already started are integrated and tested; final user acceptance and target-host deployment checks are the resume point in `docs/IMPLEMENTATION.md`.
+Backup retention, verified second copies, and logon startup scripts have since been added. The current validation and outstanding acceptance/target-host checks are recorded in `docs/IMPLEMENTATION.md`. The new startup task smoke test is configured for Windows CI; it has not been run on this macOS host.
 
 Transport security, input validation, and session choices follow [Express security guidance](https://expressjs.com/en/advanced/best-practice-security/). Backup behavior uses the [better-sqlite3 backup API](https://github.com/WiseLibs/better-sqlite3/blob/master/docs/api.md#backupdestination-options---promise).

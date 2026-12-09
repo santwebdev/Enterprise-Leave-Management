@@ -1,9 +1,8 @@
 import type { Db } from './database.js';
 
-export const schemaVersion = 2;
+export const schemaVersion = 3;
 export function migrateWorkflows(db: Db) {
-  if ((db.pragma('user_version', { simple: true }) as number) >= 2) return;
-  db.transaction(() => db.exec(`
+  if ((db.pragma('user_version', { simple: true }) as number) < 2) db.transaction(() => db.exec(`
     CREATE TABLE leave_types (code TEXT PRIMARY KEY, name TEXT NOT NULL, manual_only INTEGER NOT NULL);
     INSERT INTO leave_types VALUES ('ANNUAL','Annual leave',0),('SICK','Sick leave',0),('CASUAL','Casual leave',0),('WFH','Work from home',1);
     CREATE TABLE holiday_calendars (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -76,5 +75,12 @@ export function migrateWorkflows(db: Db) {
       PRIMARY KEY(employee_id,date,kind)
     );
     PRAGMA user_version=2;
+  `))();
+  if ((db.pragma('user_version', { simple: true }) as number) < 3) db.transaction(() => db.exec(`
+    CREATE TABLE attendance_alert_progress (
+      employee_id INTEGER PRIMARY KEY REFERENCES employees(id),
+      checked_through TEXT NOT NULL
+    );
+    PRAGMA user_version=3;
   `))();
 }

@@ -73,15 +73,33 @@ export function runAttendanceAlerts(db: Db, timezone: string, now = new Date()) 
   return db.transaction(() => {
     const today = dateInZone(now, timezone);
     const people = db.prepare('SELECT * FROM employees WHERE active=1').all() as Employee[];
+    const progress = db.prepare('SELECT checked_through FROM attendance_alert_progress WHERE employee_id=?');
+    const checkpoint = db.prepare(`INSERT INTO attendance_alert_progress(employee_id,checked_through) VALUES (?,?)
+      ON CONFLICT(employee_id) DO UPDATE SET checked_through=excluded.checked_through`);
     let count = 0;
     for (const person of people) {
-      for (const date of missingDates(db, person, addDays(today, -31), today, timezone, now)) {
-        const result = db.prepare("INSERT OR IGNORE INTO exception_alerts(employee_id,date,kind) VALUES (?,?,'MISSING')").run(person.id, date);
-        if (!result.changes) continue;
-        count++;
-        notify(db, person.id, `Missing attendance for ${date}. Contact your reporting manager if this is incorrect.`);
-        for (const manager of approvers(db, person)) notify(db, manager.id, `${person.name}: missing attendance for ${date}.`);
+      const joined = dateInZone(new Date(person.created_at), timezone);
+      const previous = progress.get(person.id) as { checked_through: string } | undefined;
+      // First run backfills from account creation; later runs cover every unchecked day.
+      // Revisit recent dates for overnight grace periods and leave/calendar corrections.
+      const next = previous ? addDays(previous.checked_through, 1) : joined;
+      let start = previous && next > addDays(today, -31) ? addDays(today, -31) : next;
+      if (start < joined) start = joined;
+      while (start <= today) {
+        const limit = addDays(start, 366);
+        const end = limit < today ? limit : today;
+        for (const date of missingDates(db, person, start, end, timezone, now)) {
+          const result = db.prepare("INSERT OR IGNORE INTO exception_alerts(employee_id,date,kind) VALUES (?,?,'MISSING')").run(person.id, date);
+          if (!result.changes) continue;
+          count++;
+          notify(db, person.id, `Missing attendance for ${date}. Contact your reporting manager if this is incorrect.`);
+          for (const manager of approvers(db, person)) notify(db, manager.id, `${person.name}: missing attendance for ${date}.`);
+        }
+        start = addDays(end, 1);
       }
+      // Progress and notifications commit together, so interrupted runs are safe to retry.
+      const yesterday = addDays(today, -1);
+      if (yesterday >= joined) checkpoint.run(person.id, yesterday);
       const open = db.prepare('SELECT clock_in FROM clock_events WHERE employee_id=? AND clock_out IS NULL').get(person.id) as { clock_in: string } | undefined;
       if (open && now.getTime() - Date.parse(open.clock_in) > 18 * 3600000) {
         const date = dateInZone(new Date(open.clock_in), timezone);

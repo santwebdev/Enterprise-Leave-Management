@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -176,13 +176,15 @@ test('database survives restart; online backup restores through CLI and rejects 
   const backupDir = path.join(temp, 'snapshots');
   let db = openDatabase(databasePath);
   db.prepare("INSERT INTO departments(name) VALUES ('Original')").run();
-  const filename = await backup(db, { backupDir });
+  const original = await backup(db, { backupDir });
+  const filename = path.join(backupDir, 'leave-2001-01-01T00-00-00-000Z-1234abcd.sqlite');
+  renameSync(original, filename);
   db.prepare("UPDATE departments SET name='Changed'").run();
   db.close();
   db = openDatabase(databasePath);
   assert.equal((db.prepare('SELECT name FROM departments').get() as { name: string }).name, 'Changed');
   db.close();
-  const env = { ...process.env, DATABASE_PATH: databasePath, BACKUP_DIR: backupDir };
+  const env = { ...process.env, DATABASE_PATH: databasePath, BACKUP_DIR: backupDir, BACKUP_RETENTION_DAYS: '1', BACKUP_COPY_DIR: '' };
   const execute = () => promisify(execFile)(process.execPath, ['--import', 'tsx', 'server/cli.ts', 'restore', filename], { env });
   const release = acquireOperationLock(databasePath);
   try { await assert.rejects(execute(), /Database is in use/); } finally { release(); }

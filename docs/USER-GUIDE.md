@@ -59,7 +59,9 @@ Use the daily, seven-day, or monthly selector to view sessions and worked time. 
 
 Clock-in during an assigned overnight shift uses that shift's starting date; clock-out remains attached to the same attendance record. All displayed times use the application timezone, initially Asia/Kolkata, and clock timestamps use the server's time.
 
-Missing attendance excludes holidays, nonworking weekdays, inactive employment periods, and approved full-day non-WFH leave. Half-day leave and approved WFH still require attendance. Unassigned workdays are checked after the day ends; assigned shifts after their ending time plus one hour. Automated alerts inspect the last 31 days, deduplicate notifications, and warn about sessions open for more than 18 hours. Historical reports can inspect older months.
+Missing attendance excludes holidays, nonworking weekdays, inactive employment periods, and approved full-day non-WFH leave. Half-day leave and approved WFH still require attendance. Unassigned workdays are checked after the day ends; assigned shifts after their ending time plus one hour. Automated checks run at startup and every minute. They save progress per employee, backfill from account creation on the first run, and catch up all unchecked dates after an outage, including outages longer than 31 days. Recent dates (the last 31 days and today) are rechecked for overnight grace periods and leave/calendar corrections. Alerts are deduplicated, and sessions open for more than 18 hours also generate a warning. Historical reports can inspect older months.
+
+After upgrading an existing database, the first check may generate notifications for older missing workdays. Existing alerts are preserved and are not sent again. Historical checks use the employee's effective policy and recorded account activation history, as timesheets do.
 
 ## Shifts and weekly schedules
 
