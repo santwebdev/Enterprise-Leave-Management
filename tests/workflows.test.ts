@@ -382,7 +382,7 @@ test('a foundation-version backup upgrades on restore without losing employee ac
     const legacy = openDatabase(source);
     try {
       legacy.pragma('foreign_keys=OFF');
-      for (const table of ['attendance_alert_progress', 'clock_events', 'attendance', 'shift_assignments', 'shift_templates', 'exception_alerts', 'request_days', 'requests', 'balance_adjustments', 'leave_accounts', 'holidays', 'policy_allowances', 'policies', 'holiday_calendars', 'leave_types']) legacy.exec(`DROP TABLE ${table}`);
+      for (const table of ['email_outbox', 'attendance_alert_progress', 'clock_events', 'attendance', 'shift_assignments', 'shift_templates', 'exception_alerts', 'request_days', 'requests', 'balance_adjustments', 'leave_accounts', 'holidays', 'policy_allowances', 'policies', 'holiday_calendars', 'leave_types']) legacy.exec(`DROP TABLE ${table}`);
       legacy.pragma('user_version=1');
     } finally { legacy.close(); }
     await promisify(execFile)(process.execPath, ['--import', 'tsx', 'server/cli.ts', 'restore', source], {
@@ -408,7 +408,7 @@ test('version-two databases upgrade attendance progress without losing existing 
     db.prepare("INSERT INTO exception_alerts(employee_id,date,kind) VALUES (3,'2029-01-01','MISSING')").run();
     await db.backup(filename);
     const legacy = openDatabase(filename);
-    try { legacy.exec('DROP TABLE attendance_alert_progress; PRAGMA user_version=2;'); }
+    try { legacy.exec('DROP TABLE email_outbox; DROP TABLE attendance_alert_progress; PRAGMA user_version=2;'); }
     finally { legacy.close(); }
     const upgraded = openDatabase(filename);
     const now = new Date('2030-01-10T04:00:00Z');

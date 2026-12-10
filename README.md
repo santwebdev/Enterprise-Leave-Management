@@ -1,6 +1,6 @@
 # Leave Management
 
-A local employee, manager, and HR application implemented from [the project requirements](Enterprise%20Leave%20Management%20System.md). React/Vite/TypeScript, Express, and SQLite run from one repository. The built app serves its interface and API from one Node.js process; no hosting service or external account is required.
+A local employee, manager, and HR application implemented from [the project requirements](Enterprise%20Leave%20Management%20System.md). React/Vite/TypeScript, Express, and SQLite run from one repository. The built app serves its interface and API from one Node.js process. Core workflows require no hosting service or external account; optional email delivery uses a Brevo account.
 
 ## Included workflows
 
@@ -14,6 +14,7 @@ A local employee, manager, and HR application implemented from [the project requ
 - Shift templates, weekly team schedules, overlap protection, overnight work dates, and modification history.
 - Monthly reports, daily drill-down, and permission-checked CSV downloads.
 - In-app notifications, verified startup/daily online backups, optional second backup destination and retention, restore, and Windows logon startup scripts.
+- Optional Brevo email notifications for leave/WFH submissions, decisions, and cancellations, with a persistent retry queue.
 
 See the [feature and acceptance checklist](docs/IMPLEMENTATION.md). Target-host Windows/Wi-Fi checks remain operational handover tasks.
 
@@ -32,6 +33,38 @@ Open **http://localhost:3000**. Sign in as HR, create departments/accounts, then
 
 Read [Windows setup, HTTPS, backup, and recovery](docs/WINDOWS-SETUP.md) and the [user guide and demonstration walkthrough](docs/USER-GUIDE.md).
 
+To enable email, follow [Brevo email setup](docs/EMAIL-SETUP.md): configure a verified sender and API key in `.env`, set `EMAIL_ENABLED=true`, and restart. Email remains disabled until configured.
+
+## Email notifications
+
+When enabled, Brevo sends transactional emails alongside the existing in-app notifications:
+
+| Event | Email recipients |
+|---|---|
+| Leave or WFH application | Employee confirmation and assigned manager; eligible active HR users if no eligible manager is assigned |
+| Approval or rejection | Employee and other eligible approvers, excluding the person making the decision |
+| Automatic leave approval | Employee and eligible approvers |
+| Cancellation request, cancellation decision, or HR correction | Employee and the relevant eligible approvers |
+
+Emails include the request number, leave type, dates, day portion, update message, and application sign-in link. Leave reasons are omitted; decision comments are included in decision updates. Account, attendance, shift, and balance-adjustment alerts remain in-app.
+
+Set these values in the private `.env` file on the host computer:
+
+```dotenv
+EMAIL_ENABLED=true
+BREVO_API_KEY=your-brevo-api-key
+EMAIL_FROM_ADDRESS=your-verified-sender@example.com
+EMAIL_FROM_NAME=Leave Management
+```
+
+Use a **Brevo API key** and a verified sender address. Set `APP_ORIGIN` to an address recipients can reach, then rebuild and restart the application. The [email setup guide](docs/EMAIL-SETUP.md) covers sender verification, configuration, testing, and troubleshooting. Brevo offers a free plan with sending limits; account setup and applicable provider limits still apply.
+
+Messages are saved in a SQLite outbox with the leave transaction and sent in background batches every five seconds. Provider or network failures retry with increasing delays, and pending messages survive restarts. Email delivery requires internet access and the running host application. Email is disabled by default; enabling it does not email historical in-app notifications. Live delivery must be checked with your own credentials and sender account.
+
+## Presentation preparation
+
+Use [Presentation questions and answers](docs/PRESENTATION-QA.md) to prepare for a project demonstration or viva. It covers the technology stack, architecture, database, security, leave calculations, email delivery, testing, limitations, and a suggested demonstration sequence.
+
 ## Upgrade from the foundation version
 
 1. Stop the old application and create a backup using the old version's backup command.
@@ -42,6 +75,8 @@ Read [Windows setup, HTTPS, backup, and recovery](docs/WINDOWS-SETUP.md) and the
 Version-one backups are accepted by the restore command and upgraded automatically. Restoring revokes all sessions.
 
 Existing version-two databases also upgrade automatically. The attendance-alert migration preserves accounts, requests, clock records, and existing alerts. On the first run after upgrading, missing-attendance checks backfill from each active employee's account creation date. This can generate historical notifications; subsequent checks resume from saved progress and deduplicate alerts.
+
+Version-three databases upgrade automatically to add the email outbox. Existing notifications are preserved and are not emailed retroactively.
 
 ## Development and validation
 
@@ -65,6 +100,8 @@ The integration suite uses temporary databases and covers authorization, CSRF, s
 Attendance coverage includes multi-year outages, persisted progress across restart, holiday/leave/inactive-period exclusions, overnight grace periods, duplicate prevention, and rollback of progress when notifications fail. Recent dates are rechecked for leave/calendar corrections; normal attendance API queries remain limited to 367 days per request.
 
 Backup tests also cover committed WAL data, verified secondary copies, retention boundaries, failed copies, invalid snapshots, and preserving recovery points during restore.
+
+Email tests use a mocked Brevo transport and cover recipient routing, decisions/cancellations, opt-in configuration, transaction rollback, HTML escaping, provider/network failures, retry delays, overlapping batches, shutdown, and migration/restart recovery. They do not send real emails.
 
 Browser acceptance tests run the built application with a separate temporary database:
 
@@ -111,11 +148,11 @@ Choose the temporary password when prompted. The command creates `hr@example.tes
 | `server/` | API, business rules, schema migrations, background checks, and backup/restore |
 | `scripts/windows/` | Setup, start, backup, restore, and logon startup PowerShell scripts |
 | `tests/` | Integration, recovery, and browser acceptance tests |
-| `docs/` | Windows guide, user guide, and acceptance checklist |
+| `docs/` | Windows and email setup, user guide, presentation Q&A, and acceptance checklist |
 | `data/` | Private runtime SQLite files, ignored by Git |
 | `backups/` | Default runtime backup destination, ignored by Git |
 | `logs/` | Optional Windows startup transcripts, ignored by Git |
 
-Keep the project, database, backups, and TLS private keys accessible only to the host user and authorized administrators. Users access the website rather than the database file. Backups contain employee data and password hashes. Runtime assets and fonts are local; internet access is needed for initial dependency installation, not normal application use.
+Keep the project, database, backups, and TLS private keys accessible only to the host user and authorized administrators. Users access the website rather than the database file. Backups contain employee data and password hashes. Runtime assets and fonts are local; internet access is needed for initial dependency installation and optional email delivery. Core application workflows run locally.
 
 Git excludes local environment overrides, SQLite databases and sidecars, private certificates, generated output, editor/cache files, and the local `scripts/reports/` academic report workspace. Keep application source, the dependency lockfile, `.env.example`, tests, Windows scripts, and project documentation in version control.

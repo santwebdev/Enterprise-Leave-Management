@@ -14,10 +14,17 @@ const schema = z.object({
   SESSION_HOURS: z.coerce.number().int().min(1).max(24).default(8),
   TLS_CERT_PATH: z.string().default(''),
   TLS_KEY_PATH: z.string().default(''),
+  EMAIL_ENABLED: z.enum(['true', 'false']).default('false'),
+  BREVO_API_KEY: z.string().trim().default(''),
+  EMAIL_FROM_ADDRESS: z.union([z.email().max(254), z.literal('')]).default(''),
+  EMAIL_FROM_NAME: z.string().trim().min(1).max(120).default('Leave Management'),
 });
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env) {
   const value = schema.parse(env);
+  if (value.EMAIL_ENABLED === 'true' && (!value.BREVO_API_KEY || !value.EMAIL_FROM_ADDRESS)) {
+    throw new Error('Email requires BREVO_API_KEY and a verified EMAIL_FROM_ADDRESS. See docs/EMAIL-SETUP.md.');
+  }
   new Intl.DateTimeFormat('en', { timeZone: value.APP_TIMEZONE }).format();
   if (Boolean(value.TLS_CERT_PATH) !== Boolean(value.TLS_KEY_PATH)) {
     throw new Error('Set both TLS_CERT_PATH and TLS_KEY_PATH.');
@@ -47,6 +54,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
     timezone: value.APP_TIMEZONE, databasePath,
     backupDir, backupCopyDir, backupRetentionDays: value.BACKUP_RETENTION_DAYS, sessionHours: value.SESSION_HOURS,
     tls, certPath: path.resolve(value.TLS_CERT_PATH), keyPath: path.resolve(value.TLS_KEY_PATH),
+    email: { enabled: value.EMAIL_ENABLED === 'true', apiKey: value.BREVO_API_KEY,
+      fromAddress: value.EMAIL_FROM_ADDRESS, fromName: value.EMAIL_FROM_NAME, origin: value.APP_ORIGIN },
   };
 }
 export type Config = ReturnType<typeof readConfig>;

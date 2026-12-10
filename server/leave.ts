@@ -54,13 +54,17 @@ export function getRequest(db: Db, id: number): LeaveRequest {
 export function requestDays(db: Db, id: number) {
   return db.prepare('SELECT date,year,units,slot FROM request_days WHERE request_id=? ORDER BY date').all(id) as Day[];
 }
-function tellApprovers(db: Db, employee: Employee, message: string) {
-  for (const person of approvers(db, employee)) notify(db, person.id, message);
+function tellApprovers(db: Db, employee: Employee, request: LeaveRequest, message: string) {
+  for (const person of approvers(db, employee)) notify(db, person.id, message, requestEmail(message, request));
+}
+function requestEmail(message: string, request: LeaveRequest) {
+  return { subject: `Leave Management: ${request.type} request #${request.id}`,
+    text: `${message}\n\nType: ${request.type}\nDates: ${request.start_date} to ${request.end_date}\nPortion: ${request.portion}` };
 }
 function notifyDecision(db: Db, request: LeaveRequest, actor: number | null, message: string, comment: string) {
-  notify(db, request.employee_id, message);
+  notify(db, request.employee_id, message, requestEmail(message, request));
   const employee = employeeById(db, request.employee_id);
-  for (const manager of approvers(db, employee)) if (manager.id !== actor) notify(db, manager.id, `${employee.name}: ${message}`);
+  for (const manager of approvers(db, employee)) if (manager.id !== actor) notify(db, manager.id, `${employee.name}: ${message}`, requestEmail(`${employee.name}: ${message}`, request));
   if (getRequest(db, request.id).status === 'APPROVED' && request.type !== 'WFH') {
     const conflict = db.prepare(`SELECT s.id FROM shift_assignments s JOIN request_days d ON d.date=s.date
       WHERE d.request_id=? AND s.employee_id=? AND s.superseded_at IS NULL LIMIT 1`).get(request.id, employee.id);
@@ -93,8 +97,9 @@ export function submitRequest(db: Db, employee: Employee, input: RequestInput, t
       VALUES (@employee_id,@type,@start_date,@end_date,@portion,@reason,'PENDING',@created_at,@approval_due_at)`).run({ ...input, employee_id: employee.id, created_at: now.toISOString(), approval_due_at: new Date(now.getTime() + 168 * 3600000).toISOString() }).lastInsertRowid);
     const insert = db.prepare('INSERT INTO request_days(request_id,date,year,units,slot) VALUES (@id,@date,@year,@units,@slot)');
     for (const day of days) insert.run({ id, ...day });
-    notify(db, employee.id, `${input.type} request #${id} submitted for ${input.start_date} to ${input.end_date}.`);
-    tellApprovers(db, employee, `${employee.name} submitted ${input.type} request #${id}; a decision is needed.`);
+    const submitted = `${input.type} request #${id} submitted for ${input.start_date} to ${input.end_date}.`;
+    notify(db, employee.id, submitted, requestEmail(submitted, getRequest(db, id)));
+    tellApprovers(db, employee, getRequest(db, id), `${employee.name} submitted ${input.type} request #${id}; a decision is needed.`);
     audit(db, employee.id, 'REQUEST_SUBMITTED', 'requests', id, { ...input, days });
     return getRequest(db, id);
   })();
@@ -136,8 +141,9 @@ export function cancelRequest(db: Db, employee: Employee, id: number, reason: st
     if (request.status === 'APPROVED' && request.start_date <= dateInZone(now, timezone)) throw new HttpError(409, 'Started or completed leave requires an HR correction.');
     const status = request.status === 'PENDING' ? 'CANCELLED' : 'CANCEL_PENDING';
     db.prepare('UPDATE requests SET status=?,cancellation_reason=? WHERE id=?').run(status, reason, id);
-    notify(db, employee.id, status === 'CANCELLED' ? `Request #${id} cancelled; balance reservation released.` : `Cancellation for request #${id} is awaiting approval. Balance remains charged.`);
-    tellApprovers(db, employee, `${employee.name}: request #${id} ${status === 'CANCELLED' ? 'cancelled' : 'needs cancellation approval'}.`);
+    const message = status === 'CANCELLED' ? `Request #${id} cancelled; balance reservation released.` : `Cancellation for request #${id} is awaiting approval. Balance remains charged.`;
+    notify(db, employee.id, message, requestEmail(message, request));
+    tellApprovers(db, employee, request, `${employee.name}: request #${id} ${status === 'CANCELLED' ? 'cancelled' : 'needs cancellation approval'}.`);
     audit(db, employee.id, 'REQUEST_CANCELLATION', 'requests', id, { status, reason });
     return getRequest(db, id);
   })();

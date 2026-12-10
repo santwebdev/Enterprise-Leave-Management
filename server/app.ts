@@ -10,6 +10,7 @@ import { hashPassword, newSession, tokenHash, verifyPassword } from './security.
 import type { Config } from './config.js';
 import { HttpError } from './errors.js';
 import { workflowRouter } from './workflows.js';
+import { configureEmail } from './email.js';
 interface Identity { user: Employee; tokenHash: string; csrf: string }
 const idSchema = z.coerce.number().int().positive();
 const passwordSchema = z.string().min(12).max(128);
@@ -42,6 +43,7 @@ function checkHierarchy(db: Db, user: Pick<Employee, 'department_id' | 'manager_
 }
 
 export function createApp(db: Db, config: Config, development = false) {
+  configureEmail(db, config.email);
   const app = express();
   const cookieOptions = { httpOnly: true, sameSite: 'strict' as const, secure: config.tls, path: '/' };
   const identity = (res: Response) => res.locals.identity as Identity;

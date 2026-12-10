@@ -83,6 +83,8 @@ Choose an employee name for daily records and **Download CSV** for the summary. 
 
 **Notifications** displays your latest 100 messages, including request submission/decisions, cancellations, adjustments, shifts, missing attendance, and clock exceptions. Use **Mark read** to acknowledge them; older records remain in the database.
 
+If the administrator enables [email notifications](EMAIL-SETUP.md), leave/WFH submissions also email the assigned manager (or eligible HR fallback), and employees receive confirmations, decisions, and cancellation updates. Email may be delayed while the host or internet connection is unavailable. In-app notifications remain available independently.
+
 HR's **Audit log** shows the latest 200 recorded actions. The database retains the full audit history for account edits, policy/calendar edits, balance changes, leave decisions/corrections, shifts, clock events, and restores.
 
 **Security** changes your password and signs out other sessions. Use **Sign out** on shared computers. Sessions expire after eight hours by default. The host must remain running and awake for access and background checks.

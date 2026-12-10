@@ -1,6 +1,7 @@
 import type { Db, Employee } from './database.js';
 import { HttpError } from './errors.js';
 import { dateInZone } from './dates.js';
+import { queueEmail, type EmailContent } from './email.js';
 
 export function employeeById(db: Db, id: number): Employee {
   const employee = db.prepare('SELECT * FROM employees WHERE id=?').get(id) as Employee | undefined;
@@ -26,8 +27,11 @@ export function approvers(db: Db, employee: Employee): Employee[] {
 export function requireApprover(db: Db, actor: Employee, employee: Employee) {
   if (actor.id === employee.id || !approvers(db, employee).some(a => a.id === actor.id)) throw new HttpError(403, 'Only the assigned manager or eligible HR fallback can decide this request. Self-approval is blocked.');
 }
-export function notify(db: Db, employeeId: number, message: string) {
-  db.prepare('INSERT INTO notifications(employee_id,message) VALUES (?,?)').run(employeeId, message);
+export function notify(db: Db, employeeId: number, message: string, email?: EmailContent) {
+  db.transaction(() => {
+    const result = db.prepare('INSERT INTO notifications(employee_id,message) VALUES (?,?)').run(employeeId, message);
+    if (email) queueEmail(db, Number(result.lastInsertRowid), email);
+  })();
 }
 export function scopeEmployees(db: Db, actor: Employee) {
   const sql = 'SELECT * FROM employees';

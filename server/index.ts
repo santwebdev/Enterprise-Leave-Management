@@ -7,12 +7,14 @@ import { createApp } from './app.js';
 import { acquireOperationLock, backup } from './operations.js';
 import { autoApprove } from './leave.js';
 import { runAttendanceAlerts } from './attendance.js';
+import { createEmailWorker } from './email.js';
 
 const config = readConfig();
 const release = acquireOperationLock(config.databasePath);
 process.on('exit', release);
 const db = openDatabase(config.databasePath);
 const app = createApp(db, config, process.argv.includes('--dev'));
+const emailWorker = createEmailWorker(db, config.email);
 function scheduledChecks() {
   try { autoApprove(db); runAttendanceAlerts(db, config.timezone); }
   catch (error) { console.error('Scheduled checks failed:', error); }
@@ -31,6 +33,8 @@ function scheduledBackup() {
 // Back up on startup and every 24 hours while the host is running.
 server.listen(config.port, config.host, () => {
   console.log(`Leave Management: ${config.origin} (${config.timezone})`);
+  console.log(`Email notifications: ${config.email.enabled ? 'enabled (Brevo)' : 'disabled; see docs/EMAIL-SETUP.md'}`);
+  void emailWorker.run();
   scheduledBackup();
 });
 const maintenance = setInterval(() => {
@@ -38,12 +42,13 @@ const maintenance = setInterval(() => {
   scheduledChecks();
 }, 60000);
 const daily = setInterval(scheduledBackup, 24 * 3600000);
+const emailDelivery = setInterval(() => { void emailWorker.run(); }, 5000);
 async function shutdown() {
   if (stopping) return;
   stopping = true;
-  clearInterval(maintenance); clearInterval(daily);
+  clearInterval(maintenance); clearInterval(daily); clearInterval(emailDelivery);
   server.close(async () => {
-    await backingUp;
+    await Promise.all([backingUp, emailWorker.stop()]);
     db.close(); release();
     process.exit(0);
   });

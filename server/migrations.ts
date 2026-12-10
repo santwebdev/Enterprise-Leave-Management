@@ -1,6 +1,6 @@
 import type { Db } from './database.js';
 
-export const schemaVersion = 3;
+export const schemaVersion = 4;
 export function migrateWorkflows(db: Db) {
   if ((db.pragma('user_version', { simple: true }) as number) < 2) db.transaction(() => db.exec(`
     CREATE TABLE leave_types (code TEXT PRIMARY KEY, name TEXT NOT NULL, manual_only INTEGER NOT NULL);
@@ -82,5 +82,19 @@ export function migrateWorkflows(db: Db) {
       checked_through TEXT NOT NULL
     );
     PRAGMA user_version=3;
+  `))();
+  if ((db.pragma('user_version', { simple: true }) as number) < 4) db.transaction(() => db.exec(`
+    CREATE TABLE email_outbox (
+      id TEXT PRIMARY KEY,
+      notification_id INTEGER NOT NULL UNIQUE REFERENCES notifications(id),
+      subject TEXT NOT NULL, body TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','SENT','SKIPPED')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER NOT NULL DEFAULT 0,
+      sent_at TEXT, last_error TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+    CREATE INDEX email_outbox_pending ON email_outbox(status,next_attempt_at);
+    PRAGMA user_version=4;
   `))();
 }
