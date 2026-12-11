@@ -5,6 +5,10 @@ $TestRoot = Join-Path $env:TEMP ("Leave Management startup test " + [guid]::NewG
 $TaskName = $null
 try {
     New-Item -ItemType Directory -Path "$TestRoot\scripts\windows", "$TestRoot\dist\server" -Force | Out-Null
+    # TEMP can contain an 8.3 alias (for example RUNNER~1). Windows PowerShell
+    # resolves script paths to long names, so compare the same absolute form.
+    # Normalize after creation so every component exists for alias expansion.
+    $TestRoot = [System.IO.Path]::GetFullPath($TestRoot)
     Copy-Item "$SourceRoot\scripts\windows\*.ps1" "$TestRoot\scripts\windows"
     Set-Content "$TestRoot\.env" '# Test installation only'
     Set-Content "$TestRoot\dist\server\index.js" 'process.exit(1);'
@@ -14,9 +18,13 @@ try {
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { throw 'WhatIf registered a task.' }
     & "$TestRoot\scripts\windows\Install-Startup.ps1"
     $Task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-    if ($Task.Actions[0].WorkingDirectory -ne $TestRoot) { throw 'Working directory was not preserved.' }
+    if ($Task.Actions[0].WorkingDirectory -ne $TestRoot) {
+        throw "Working directory was not preserved. Expected '$TestRoot'; got '$($Task.Actions[0].WorkingDirectory)'."
+    }
     $ExpectedArguments = '-NoProfile -NonInteractive -File "{0}\scripts\windows\Start.ps1" -LogToFile' -f $TestRoot
-    if ($Task.Actions[0].Arguments -ne $ExpectedArguments) { throw 'Startup arguments do not quote the project path correctly.' }
+    if ($Task.Actions[0].Arguments -ne $ExpectedArguments) {
+        throw "Startup arguments do not quote the project path correctly. Expected '$ExpectedArguments'; got '$($Task.Actions[0].Arguments)'."
+    }
     if ($Task.Principal.LogonType -ne 'Interactive' -or $Task.Principal.RunLevel -ne 'Limited') { throw 'Task must use a limited interactive identity.' }
     if ($Task.Settings.ExecutionTimeLimit -ne 'PT0S' -or $Task.Settings.MultipleInstances -ne 'IgnoreNew') { throw 'Task runtime/instance settings are incorrect.' }
     $DuplicateRejected = $false

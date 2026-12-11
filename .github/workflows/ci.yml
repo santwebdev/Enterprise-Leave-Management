@@ -20,7 +20,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          Get-ChildItem scripts/windows/*.ps1 | ForEach-Object {
+          Get-ChildItem -Path scripts/windows/*.ps1, tests/windows/*.ps1 | ForEach-Object {
             $ParseErrors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$ParseErrors) | Out-Null
             if ($ParseErrors) { throw ($ParseErrors | Out-String) }
