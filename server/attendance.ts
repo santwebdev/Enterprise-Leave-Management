@@ -92,8 +92,14 @@ export function runAttendanceAlerts(db: Db, timezone: string, now = new Date()) 
           const result = db.prepare("INSERT OR IGNORE INTO exception_alerts(employee_id,date,kind) VALUES (?,?,'MISSING')").run(person.id, date);
           if (!result.changes) continue;
           count++;
-          notify(db, person.id, `Missing attendance for ${date}. Contact your reporting manager if this is incorrect.`);
-          for (const manager of approvers(db, person)) notify(db, manager.id, `${person.name}: missing attendance for ${date}.`);
+          // Keep older catch-up records in-app, without emailing years of history.
+          const employeeMessage = `Missing attendance for ${date}. Contact your reporting manager if this is incorrect.`;
+          const recent = date >= addDays(today, -1);
+          notify(db, person.id, employeeMessage, recent ? { subject: 'Leave Management: missing attendance', text: employeeMessage } : false);
+          for (const manager of approvers(db, person)) {
+            const message = `${person.name}: missing attendance for ${date}.`;
+            notify(db, manager.id, message, recent ? { subject: 'Leave Management: missing attendance', text: message } : false);
+          }
         }
         start = addDays(end, 1);
       }

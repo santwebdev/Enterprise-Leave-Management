@@ -27,10 +27,12 @@ export function approvers(db: Db, employee: Employee): Employee[] {
 export function requireApprover(db: Db, actor: Employee, employee: Employee) {
   if (actor.id === employee.id || !approvers(db, employee).some(a => a.id === actor.id)) throw new HttpError(403, 'Only the assigned manager or eligible HR fallback can decide this request. Self-approval is blocked.');
 }
-export function notify(db: Db, employeeId: number, message: string, email?: EmailContent) {
+export function notify(db: Db, employeeId: number, message: string, email?: EmailContent | false) {
   db.transaction(() => {
     const result = db.prepare('INSERT INTO notifications(employee_id,message) VALUES (?,?)').run(employeeId, message);
-    if (email) queueEmail(db, Number(result.lastInsertRowid), email);
+    if (email !== false) queueEmail(db, Number(result.lastInsertRowid), email ?? {
+      subject: 'Leave Management: notification', text: message,
+    });
   })();
 }
 export function scopeEmployees(db: Db, actor: Employee) {

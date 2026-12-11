@@ -16,7 +16,7 @@ Source: `Enterprise Leave Management System.md` (identical to the local `scripts
 - [x] Reporting hierarchy validation and last-active-HR protection.
 - [x] Preserve account history; audit login, account, department, and password operations without storing passwords.
 - [x] Own notification list/read workflow; welcome notification on account creation.
-- [x] Optional Brevo leave/WFH email delivery with verified-sender configuration, transactional persistent outbox, retries, and mocked transport tests. Live delivery requires operator credentials and sender verification; see EMAIL-SETUP.md.
+- [x] Optional Brevo email for leave/WFH, shifts, account/password updates, balance adjustments, affected policy/holiday audiences, and recent attendance exceptions, with transactional outbox, retries, and mocked transport tests. Live delivery requires operator credentials and sender verification; see EMAIL-SETUP.md.
 - [x] Responsive login, profile, people, departments, notifications, audit, and security screens.
 
 ## Leave and WFH

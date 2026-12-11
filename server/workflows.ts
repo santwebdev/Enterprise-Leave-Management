@@ -21,6 +21,12 @@ export function workflowRouter(db: Db, config: Config) {
   const router = Router();
   const user = (res: Response) => (res.locals.identity as { user: Employee }).user;
   const hr = (res: Response) => { const actor = user(res); if (actor.role !== 'HR') throw new HttpError(403, 'HR access is required.'); return actor; };
+  function notifyAffected(actorId: number, message: string, matches: (employee: Employee) => boolean) {
+    const people = db.prepare('SELECT * FROM employees WHERE active=1 AND id<>?').all(actorId) as Employee[];
+    for (const person of people) if (matches(person)) {
+      notify(db, person.id, message, { subject: 'Leave Management: policy or holiday update', text: message });
+    }
+  }
   function target(res: Response, value: unknown) {
     const person = employeeById(db, value === undefined ? user(res).id : id.parse(value));
     requireSee(user(res), person); return person;
@@ -84,12 +90,18 @@ export function workflowRouter(db: Db, config: Config) {
     const policyId = db.transaction(() => {
       if (body.department_id && !db.prepare('SELECT id FROM departments WHERE id=?').get(body.department_id)) throw new HttpError(400, 'Department not found.');
       if (!db.prepare('SELECT id FROM holiday_calendars WHERE id=?').get(body.calendar_id)) throw new HttpError(400, 'Holiday calendar not found.');
-      const existing = db.prepare('SELECT id FROM policies WHERE department_id IS ?').get(body.department_id) as { id: number } | undefined;
+      const existing = db.prepare('SELECT * FROM policies WHERE department_id IS ?').get(body.department_id) as Policy | undefined;
+      const allowances = existing ? Object.fromEntries((db.prepare('SELECT type,days FROM policy_allowances WHERE policy_id=?').all(existing.id) as { type: string; days: number }[]).map(row => [row.type, row.days])) : {};
+      const changed = !existing?.configured || existing.calendar_id !== body.calendar_id ||
+        JSON.stringify((JSON.parse(existing.weekdays) as number[]).sort()) !== JSON.stringify([...body.weekdays].sort()) ||
+        leaveTypes.some(type => allowances[type] !== body.allowances[type]);
       const policyId = existing?.id ?? Number(db.prepare('INSERT INTO policies(department_id,calendar_id) VALUES (?,?)').run(body.department_id, body.calendar_id).lastInsertRowid);
       db.prepare('UPDATE policies SET calendar_id=?,weekdays=?,configured=1 WHERE id=?').run(body.calendar_id, JSON.stringify(body.weekdays), policyId);
       const put = db.prepare('INSERT INTO policy_allowances(policy_id,type,days) VALUES (?,?,?) ON CONFLICT(policy_id,type) DO UPDATE SET days=excluded.days');
       for (const type of leaveTypes) put.run(policyId, type, body.allowances[type]);
       audit(db, actor.id, 'POLICY_SAVED', 'policies', policyId, body);
+      if (changed) notifyAffected(actor.id, 'HR updated your applicable leave policy, working days, or allowances. Review your leave balances and contact HR for policy details. Existing annual allocations remain unchanged unless HR adjusts them.',
+        employee => effectivePolicy(db, employee).id === policyId);
       return policyId;
     })();
     res.json({ id: policyId });
@@ -103,6 +115,7 @@ export function workflowRouter(db: Db, config: Config) {
       db.prepare('DELETE FROM policy_allowances WHERE policy_id=?').run(policyId);
       db.prepare('DELETE FROM policies WHERE id=?').run(policyId);
       audit(db, actor.id, 'POLICY_REMOVED', 'policies', policyId, policy);
+      notifyAffected(actor.id, 'HR removed your department leave policy override. The company policy now applies. Review your leave settings in the application.', employee => employee.department_id === policy.department_id);
     })();
     res.json({ ok: true });
   });
@@ -118,17 +131,20 @@ export function workflowRouter(db: Db, config: Config) {
     const actor = hr(res), body = z.object({ calendar_id: id, date: dateSchema, name: z.string().trim().min(1).max(120) }).strict().parse(req.body);
     const holidayId = db.transaction(() => {
       const holidayId = Number(db.prepare('INSERT INTO holidays(calendar_id,date,name) VALUES (@calendar_id,@date,@name)').run(body).lastInsertRowid);
-      audit(db, actor.id, 'HOLIDAY_CREATED', 'holidays', holidayId, body); return holidayId;
+      audit(db, actor.id, 'HOLIDAY_CREATED', 'holidays', holidayId, body);
+      notifyAffected(actor.id, `HR added a holiday to your calendar: ${body.name}, ${body.date}.`, employee => effectivePolicy(db, employee).calendar_id === body.calendar_id);
+      return holidayId;
     })();
     res.status(201).json({ id: holidayId });
   });
   router.delete('/admin/holidays/:id', (req, res) => {
     const actor = hr(res), holidayId = id.parse(req.params.id);
     db.transaction(() => {
-      const old = db.prepare('SELECT * FROM holidays WHERE id=?').get(holidayId);
+      const old = db.prepare('SELECT * FROM holidays WHERE id=?').get(holidayId) as { calendar_id: number; date: string; name: string } | undefined;
       if (!old) throw new HttpError(404, 'Holiday not found.');
       db.prepare('DELETE FROM holidays WHERE id=?').run(holidayId);
       audit(db, actor.id, 'HOLIDAY_REMOVED', 'holidays', holidayId, old);
+      notifyAffected(actor.id, `HR removed a holiday from your calendar: ${old.name}, ${old.date}.`, employee => effectivePolicy(db, employee).calendar_id === old.calendar_id);
     })();
     res.json({ ok: true });
   });

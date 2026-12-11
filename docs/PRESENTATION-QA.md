@@ -183,7 +183,7 @@ Charges are recorded per date and year, so a request spanning December and Janua
 
 ### 35. Which email service do you use, and who receives emails?
 
-The backend uses Brevo's transactional email API. Submitting leave or WFH queues an employee confirmation and an approver notification. Decisions, automatic approvals, cancellations, and HR corrections also notify the relevant people. The person making a decision is excluded from the additional approver emails.
+The backend uses Brevo's transactional email API. Submitting leave or WFH queues an employee confirmation and an approver notification. Decisions, automatic approvals, cancellations, and HR corrections also notify the relevant people. The person making a decision is excluded from the additional approver emails. Shift assignments and modifications email the employee with local times and timezone. Account creation/updates, password resets/changes, and balance adjustments notify the affected active account holder without including passwords. Policy and holiday announcements target affected active employees, excluding the editing HR user. Recent missing-attendance and open-clock alerts notify the employee and eligible approvers; older attendance catch-up records remain in-app.
 
 ### 36. Is email already activated? What configuration does it need?
 
@@ -221,7 +221,7 @@ The running server creates online SQLite backups at startup and daily, verifies 
 
 ### 44. How do you test the application?
 
-Node.js tests check business rules and database behavior, Supertest checks HTTP APIs, and Playwright covers browser workflows. Coverage includes permissions, leave balances, decisions, cancellations, attendance, backups, migration, and email retries. Email tests mock Brevo, so they do not send real messages. Before this documentation update, all 49 integration tests and the production build passed locally; live email and target-host deployment need separate checks.
+Node.js tests check business rules and database behavior, Supertest checks HTTP APIs, and Playwright covers browser workflows. Coverage includes permissions, leave balances, decisions, cancellations, attendance, backups, migration, and email retries. Email tests also verify shift details, account/password messages without credentials, and policy/calendar audience selection. Email tests mock Brevo, so they do not send real messages. The integration suite currently contains 56 tests; live email and target-host deployment need separate checks.
 
 ### 45. How is the application deployed, and what are its limitations?
 

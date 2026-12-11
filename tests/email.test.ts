@@ -9,13 +9,18 @@ import { configureEmail, createEmailWorker } from '../server/email.js';
 import { employeeById } from '../server/workflow-common.js';
 import { autoApprove, cancelRequest, correctRequest, decideRequest, submitRequest } from '../server/leave.js';
 import { schemaVersion } from '../server/migrations.js';
+import request from 'supertest';
+import { createApp } from '../server/app.js';
+import { newSession } from '../server/security.js';
+import { saveShift } from '../server/shifts.js';
+import { runAttendanceAlerts } from '../server/attendance.js';
 
 const config = readConfig({ EMAIL_ENABLED: 'true', BREVO_API_KEY: 'test-api-key', EMAIL_FROM_ADDRESS: 'leave@example.test' }).email;
 const before = new Date('2030-01-01T00:00:00Z');
 const timezone = 'Asia/Kolkata';
 function fixture(enabled = true) {
   const db = openDatabase(':memory:');
-  const insert = db.prepare('INSERT INTO employees(id,code,name,email,password_hash,role,manager_id) VALUES (?,?,?,?,?,?,?)');
+  const insert = db.prepare("INSERT INTO employees(id,code,name,email,password_hash,role,manager_id,must_change_password,created_at) VALUES (?,?,?,?,?,?,?,0,'2029-01-01T00:00:00Z')");
   insert.run(1, 'HR', 'HR', 'hr@example.test', 'unused', 'HR', null);
   insert.run(2, 'M', 'Manager', 'manager@example.test', 'unused', 'MANAGER', 1);
   insert.run(3, 'E', 'Employee <One>', 'employee@example.test', 'unused', 'EMPLOYEE', 2);
@@ -34,6 +39,164 @@ function messages(db: Db) {
     }[];
 }
 const accepted: typeof fetch = async () => new Response('{"messageId":"test"}', { status: 201 });
+
+function apiFixture(enabled = true) {
+  const f = fixture(enabled);
+  const app = createApp(f.db, readConfig({ EMAIL_ENABLED: enabled ? 'true' : 'false', BREVO_API_KEY: config.apiKey, EMAIL_FROM_ADDRESS: config.fromAddress }));
+  function client(employeeId = 1) {
+    const session = newSession(f.db, employeeId, 1);
+    return (method: 'post' | 'patch' | 'delete', url: string) => request(app)[method](url)
+      .set('Cookie', `session=${session.token}`).set('X-CSRF-Token', session.csrf);
+  }
+  return { ...f, client, hrApi: client() };
+}
+
+function addDepartments(db: Db) {
+  db.exec(`INSERT INTO departments(id,name) VALUES (1,'Engineering'),(2,'Operations');
+    UPDATE employees SET department_id=CASE WHEN id=3 THEN 1 ELSE 2 END WHERE id IN (2,3);
+    INSERT INTO employees(id,code,name,email,password_hash,role,department_id,manager_id,active,must_change_password)
+      VALUES (4,'E2','Other','other@example.test','unused','EMPLOYEE',2,2,1,0),
+        (5,'E3','Inactive','inactive@example.test','unused','EMPLOYEE',1,2,0,0);`);
+}
+
+test('shift assignment and modification email the employee with local times and timezone', async () => {
+  const { db, manager } = fixture();
+  try {
+    db.exec("INSERT INTO shift_templates(id,name,start_time,end_time) VALUES (1,'Night','22:00','06:00'),(2,'Day','09:00','17:00')");
+    const shift = saveShift(db, manager, { employee_id: 3, template_id: 1, date: '2030-01-07', reason: 'Night coverage' }, timezone, undefined, before);
+    assert.deepEqual(messages(db).map(m => m.employee_id), [3]);
+    assert.match(messages(db)[0].subject, /shift assigned/);
+    assert.match(messages(db)[0].body, /Start: 2030-01-07 22:00/);
+    assert.match(messages(db)[0].body, /End: 2030-01-08 06:00/);
+    assert.match(messages(db)[0].body, /Asia\/Kolkata/);
+    saveShift(db, manager, { employee_id: 3, template_id: 2, date: '2030-01-08', reason: 'Changed' }, timezone, shift.id, before);
+    assert.equal(messages(db).length, 2);
+    assert.match(messages(db)[1].subject, /shift modified/);
+    assert.throws(() => saveShift(db, manager, { employee_id: 3, template_id: 2, date: '2030-01-09', reason: 'Repeated' }, timezone, shift.id, before), /already modified/);
+    assert.equal(messages(db).length, 2);
+    const subjects: string[] = [];
+    await createEmailWorker(db, config, async (_url, init) => {
+      const body = JSON.parse(init!.body as string);
+      assert.equal(body.to[0].email, 'employee@example.test');
+      assert.match(body.textContent, /review this update/);
+      subjects.push(body.subject); return accepted('');
+    }).run();
+    assert.equal(subjects.length, 2);
+    assert.ok(messages(db).every(m => m.status === 'SENT'));
+  } finally { db.close(); }
+});
+
+test('failed shift enqueue rolls back the assignment and notice; disabled email still allows shifts', () => {
+  const { db, manager } = fixture();
+  try {
+    db.exec("INSERT INTO shift_templates(id,name,start_time,end_time) VALUES (1,'Day','09:00','17:00')");
+    db.exec("CREATE TRIGGER fail_email BEFORE INSERT ON email_outbox BEGIN SELECT RAISE(ABORT,'Queue failed'); END");
+    const input = { employee_id: 3, template_id: 1, date: '2030-01-07', reason: 'Coverage' };
+    assert.throws(() => saveShift(db, manager, input, timezone, undefined, before), /Queue failed/);
+    assert.equal((db.prepare('SELECT COUNT(*) n FROM shift_assignments').get() as { n: number }).n, 0);
+    assert.equal((db.prepare('SELECT COUNT(*) n FROM notifications').get() as { n: number }).n, 0);
+    configureEmail(db, { ...config, enabled: false });
+    saveShift(db, manager, input, timezone, undefined, before);
+    assert.equal(messages(db).length, 0);
+  } finally { db.close(); }
+});
+
+test('account creation, profile updates, reset and password change notify without exposing passwords', async () => {
+  const { db, hrApi, client } = apiFixture();
+  try {
+    const password = 'Temporary-password-123';
+    const input = { code: 'NEW', name: 'New Employee', email: 'new@example.test', role: 'EMPLOYEE', manager_id: 2, department_id: null, temporary_password: password };
+    const created = await hrApi('post', '/api/admin/employees').send(input).expect(201);
+    assert.equal(messages(db).length, 1);
+    assert.equal(messages(db)[0].employee_id, created.body.id);
+    assert.match(messages(db)[0].subject, /account is ready/);
+    await hrApi('post', '/api/admin/employees').send(input).expect(409);
+    assert.equal(messages(db).length, 1);
+    await hrApi('patch', `/api/admin/employees/${created.body.id}`).send({ name: 'Updated' }).expect(200);
+    assert.match(messages(db).at(-1)!.subject, /account updated/);
+    await hrApi('patch', `/api/admin/employees/${created.body.id}`).send({ name: 'Updated' }).expect(200);
+    assert.equal(messages(db).length, 2);
+    await hrApi('post', `/api/admin/employees/${created.body.id}/reset-password`).send({ temporary_password: password }).expect(200);
+    assert.match(messages(db).at(-1)!.subject, /password reset/);
+    const employeeApi = client(created.body.id);
+    await employeeApi('post', '/api/auth/password').send({ current_password: password, new_password: 'Changed-password-456' }).expect(200);
+    assert.match(messages(db).at(-1)!.subject, /password changed/);
+    assert.doesNotMatch(JSON.stringify(messages(db)), /Temporary-password-123|Changed-password-456|argon2/);
+  } finally { db.close(); }
+});
+
+test('balance adjustments notify the affected employee; invalid adjustments and unauthorized edits do not', async () => {
+  const { db, hrApi, client } = apiFixture();
+  try {
+    const input = { employee_id: 3, year: 2030, type: 'ANNUAL', days: 2, reason: 'Joining credit' };
+    await client(3)('post', '/api/admin/balance-adjustments').send(input).expect(403);
+    assert.equal(messages(db).length, 0);
+    await hrApi('post', '/api/admin/balance-adjustments').send(input).expect(201);
+    assert.deepEqual(messages(db).map(m => m.employee_id), [3]);
+    assert.match(messages(db)[0].body, /adjusted by 2 days/);
+    await hrApi('post', '/api/admin/balance-adjustments').send({ ...input, days: -100 }).expect(409);
+    assert.equal(messages(db).length, 1);
+  } finally { db.close(); }
+});
+
+test('policy emails respect department overrides, inactive accounts, no-op saves and removal', async () => {
+  const { db, hrApi } = apiFixture();
+  try {
+    addDepartments(db);
+    const input = { department_id: null as number | null, calendar_id: 1, weekdays: [1,2,3,4,5], allowances: { ANNUAL: 21, SICK: 20, CASUAL: 20, WFH: 20 } };
+    await hrApi('post', '/api/admin/policies').send(input).expect(200);
+    assert.deepEqual(messages(db).map(m => m.employee_id), [2,3,4]);
+    db.exec('DELETE FROM email_outbox');
+    const saved = await hrApi('post', '/api/admin/policies').send({ ...input, department_id: 1 }).expect(200);
+    assert.deepEqual(messages(db).map(m => m.employee_id), [3]);
+    db.exec('DELETE FROM email_outbox');
+    await hrApi('post', '/api/admin/policies').send({ ...input, allowances: { ...input.allowances, ANNUAL: 22 } }).expect(200);
+    assert.deepEqual(messages(db).map(m => m.employee_id), [2,4]);
+    const count = messages(db).length;
+    await hrApi('post', '/api/admin/policies').send({ ...input, weekdays: [5,4,3,2,1], allowances: { ...input.allowances, ANNUAL: 22 } }).expect(200);
+    assert.equal(messages(db).length, count);
+    db.exec('DELETE FROM email_outbox');
+    await hrApi('delete', `/api/admin/policies/${saved.body.id}`).expect(200);
+    assert.deepEqual(messages(db).map(m => m.employee_id), [3]);
+    assert.match(messages(db)[0].body, /company policy now applies/);
+  } finally { db.close(); }
+});
+
+test('holiday emails only reach active employees using that effective calendar', async () => {
+  const { db, hrApi } = apiFixture();
+  try {
+    addDepartments(db);
+    db.exec("INSERT INTO holiday_calendars(id,name) VALUES (2,'Department calendar'),(3,'Unused'); INSERT INTO policies(department_id,calendar_id,configured) VALUES (1,2,1)");
+    const holiday = await hrApi('post', '/api/admin/holidays').send({ calendar_id: 2, date: '2030-01-07', name: 'Department day' }).expect(201);
+    assert.deepEqual(messages(db).map(m => m.employee_id), [3]);
+    assert.match(messages(db)[0].body, /Department day, 2030-01-07/);
+    await hrApi('delete', `/api/admin/holidays/${holiday.body.id}`).expect(200);
+    assert.equal(messages(db).length, 2);
+    assert.match(messages(db)[1].body, /removed a holiday/);
+    await hrApi('post', '/api/admin/holidays').send({ calendar_id: 3, date: '2030-01-08', name: 'Unused' }).expect(201);
+    assert.equal(messages(db).length, 2);
+  } finally { db.close(); }
+});
+
+test('attendance emails cover recent missing dates and open clocks without mailing old catch-up history', () => {
+  const { db } = fixture();
+  try {
+    db.exec("UPDATE employees SET active=0 WHERE id IN (1,2); UPDATE employees SET created_at='2030-01-01T00:00:00Z' WHERE id=3");
+    const now = new Date('2030-01-10T12:00:00Z');
+    runAttendanceAlerts(db, timezone, now);
+    assert.equal(messages(db).length, 1);
+    assert.match(messages(db)[0].body, /2030-01-09/);
+    assert.ok((db.prepare('SELECT COUNT(*) n FROM notifications').get() as { n: number }).n > 1);
+    runAttendanceAlerts(db, timezone, now);
+    assert.equal(messages(db).length, 1);
+    db.exec("INSERT INTO attendance(id,employee_id,date,location) VALUES (1,3,'2030-01-10','OFFICE'); INSERT INTO clock_events(attendance_id,employee_id,location,clock_in) VALUES (1,3,'OFFICE','2030-01-09T12:00:00Z')");
+    runAttendanceAlerts(db, timezone, now);
+    assert.match(messages(db).at(-1)!.body, /open for more than 18 hours/);
+    const count = messages(db).length;
+    runAttendanceAlerts(db, timezone, now);
+    assert.equal(messages(db).length, count);
+  } finally { db.close(); }
+});
 
 test('email configuration is opt-in and requires credentials and a valid sender', () => {
   assert.equal(readConfig({}).email.enabled, false);

@@ -11,6 +11,7 @@ import type { Config } from './config.js';
 import { HttpError } from './errors.js';
 import { workflowRouter } from './workflows.js';
 import { configureEmail } from './email.js';
+import { notify } from './workflow-common.js';
 interface Identity { user: Employee; tokenHash: string; csrf: string }
 const idSchema = z.coerce.number().int().positive();
 const passwordSchema = z.string().min(12).max(128);
@@ -129,6 +130,8 @@ export function createApp(db: Db, config: Config, development = false) {
       if (!result.changes) throw new HttpError(409, 'Account changed. Sign in again.');
       db.prepare('DELETE FROM sessions WHERE employee_id=?').run(user.id);
       audit(db, user.id, 'PASSWORD_CHANGED', 'employees', user.id);
+      const message = 'Your account password was changed. Contact HR if you did not make this change.';
+      notify(db, user.id, message, { subject: 'Leave Management: password changed', text: message });
       return newSession(db, user.id, config.sessionHours);
     })();
     res.cookie('session', session.token, { ...cookieOptions, maxAge: config.sessionHours * 3600000 }).json({ csrf: session.csrf });
@@ -166,7 +169,8 @@ export function createApp(db: Db, config: Config, development = false) {
       checkHierarchy(db, input);
       const id = Number(db.prepare(`INSERT INTO employees(code,name,email,role,department_id,manager_id,password_hash)
         VALUES (@code,@name,@email,@role,@department_id,@manager_id,@hash)`).run({ ...input, hash }).lastInsertRowid);
-      db.prepare('INSERT INTO notifications(employee_id,message) VALUES (?,?)').run(id, 'Welcome. Your account is ready.');
+      const message = 'Welcome. Your account is ready. Sign in with the temporary password provided separately by HR, then change it before continuing.';
+      notify(db, id, message, { subject: 'Leave Management: your account is ready', text: `${message}\nEmployee code: ${input.code}` });
       audit(db, identity(res).user.id, 'EMPLOYEE_CREATED', 'employees', id, input);
       return id;
     })();
@@ -191,6 +195,10 @@ export function createApp(db: Db, config: Config, development = false) {
         department_id=@department_id,manager_id=@manager_id,active=@active WHERE id=@id`).run(next);
       if (!next.active || next.role !== old.role) db.prepare('DELETE FROM sessions WHERE employee_id=?').run(id);
       audit(db, identity(res).user.id, 'EMPLOYEE_UPDATED', 'employees', id, input);
+      if (Object.keys(input).some(key => next[key as keyof Employee] !== old[key as keyof Employee])) {
+        const message = next.active ? 'HR updated your account or reporting details. Sign in to review your profile.' : 'HR deactivated your account. Contact HR with any questions.';
+        notify(db, id, message, { subject: 'Leave Management: account updated', text: message });
+      }
     })();
     res.json({ ok: true });
   });
@@ -203,6 +211,8 @@ export function createApp(db: Db, config: Config, development = false) {
       if (!db.prepare('UPDATE employees SET password_hash=?,must_change_password=1 WHERE id=?').run(hash, id).changes) throw new HttpError(404, 'Employee not found.');
       db.prepare('DELETE FROM sessions WHERE employee_id=?').run(id);
       audit(db, identity(res).user.id, 'PASSWORD_RESET', 'employees', id);
+      const message = 'HR reset your password. Contact HR for your temporary password, then sign in and change it. Contact HR if this reset was unexpected.';
+      notify(db, id, message, { subject: 'Leave Management: password reset', text: message });
     })();
     res.json({ ok: true });
   });

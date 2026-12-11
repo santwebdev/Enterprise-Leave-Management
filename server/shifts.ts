@@ -34,7 +34,11 @@ export function saveShift(db: Db, actor: Employee, input: ShiftInput, timezone: 
     if (previous) db.prepare('UPDATE shift_assignments SET superseded_at=? WHERE id=?').run(now.toISOString(), previous.id);
     const id = Number(db.prepare(`INSERT INTO shift_assignments(employee_id,template_id,date,name,start_at,end_at,previous_id,actor_id,reason,created_at)
       VALUES (?,?,?,?,?,?,?,?,?,?)`).run(employee.id, input.template_id, input.date, template.name, start, end, previousId ?? null, actor.id, input.reason, now.toISOString()).lastInsertRowid);
-    notify(db, employee.id, `Shift ${previous ? 'modified' : 'assigned'}: ${template.name}, ${input.date}. ${input.reason}`);
+    const message = `Shift ${previous ? 'modified' : 'assigned'}: ${template.name}, ${input.date}. ${input.reason}`;
+    notify(db, employee.id, message, {
+      subject: `Leave Management: shift ${previous ? 'modified' : 'assigned'}`,
+      text: `${message}\nStart: ${input.date} ${template.start_time}\nEnd: ${endDate} ${template.end_time}\nTimezone: ${timezone}`,
+    });
     audit(db, actor.id, previous ? 'SHIFT_MODIFIED' : 'SHIFT_ASSIGNED', 'shift_assignments', id, { ...input, previous_id: previousId ?? null, start_at: start, end_at: end });
     return db.prepare('SELECT * FROM shift_assignments WHERE id=?').get(id) as Shift;
   })();

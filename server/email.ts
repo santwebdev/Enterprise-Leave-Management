@@ -10,7 +10,7 @@ export function configureEmail(db: Db, config: EmailConfig) {
   settings.set(db, config);
 }
 
-// Called in the same transaction as the in-app notification and leave change.
+// Called in the same transaction as the in-app notification and business change.
 export function queueEmail(db: Db, notificationId: number, content: EmailContent) {
   if (!settings.get(db)?.enabled) return;
   db.prepare('INSERT INTO email_outbox(id,notification_id,subject,body) VALUES (?,?,?,?)')
@@ -29,7 +29,7 @@ function escapeHtml(value: string) {
 }
 
 async function sendEmail(config: EmailConfig, row: PendingEmail, fetcher: typeof fetch) {
-  const text = `Hello ${row.name},\n\n${row.body}\n\nOpen Leave Management: ${config.origin}\nSign in to review the request.\n\nThis is an automated notification.`;
+  const text = `Hello ${row.name},\n\n${row.body}\n\nOpen Leave Management: ${config.origin}\nSign in to review this update.\n\nThis is an automated notification.`;
   const response = await fetcher('https://api.brevo.com/v3/smtp/email', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
     headers: { accept: 'application/json', 'content-type': 'application/json', 'api-key': config.apiKey },

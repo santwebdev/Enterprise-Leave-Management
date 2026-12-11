@@ -14,7 +14,7 @@ A local employee, manager, and HR application implemented from [the project requ
 - Shift templates, weekly team schedules, overlap protection, overnight work dates, and modification history.
 - Monthly reports, daily drill-down, and permission-checked CSV downloads.
 - In-app notifications, verified startup/daily online backups, optional second backup destination and retention, restore, and Windows logon startup scripts.
-- Optional Brevo email notifications for leave/WFH submissions, decisions, and cancellations, with a persistent retry queue.
+- Optional Brevo emails for leave/WFH, shift assignments and changes, account and password updates, balance adjustments, policy/holiday changes, and attendance alerts, with a persistent retry queue.
 
 See the [feature and acceptance checklist](docs/IMPLEMENTATION.md). Target-host Windows/Wi-Fi checks remain operational handover tasks.
 
@@ -23,9 +23,12 @@ See the [feature and acceptance checklist](docs/IMPLEMENTATION.md). Target-host 
 Install **Node.js 24 LTS for Windows**, reopen PowerShell, and open this project folder. Node.js 22.12+ is also accepted. Install dependencies on Windows rather than copying `node_modules` from another operating system.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Setup.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Start.ps1
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+.\scripts\windows\Setup.ps1
+.\scripts\windows\Start.ps1
 ```
+
+Run these commands in the same PowerShell window. The execution-policy setting applies only to that process and resets when the window closes. Run it again in a new window if script execution is blocked.
 
 Setup installs locked dependencies, creates `.env` if absent, builds the app, initializes/upgrades the database, and prompts for the first HR administrator. Password input is hidden. Existing accounts and `.env` are preserved.
 
@@ -45,8 +48,18 @@ When enabled, Brevo sends transactional emails alongside the existing in-app not
 | Approval or rejection | Employee and other eligible approvers, excluding the person making the decision |
 | Automatic leave approval | Employee and eligible approvers |
 | Cancellation request, cancellation decision, or HR correction | Employee and the relevant eligible approvers |
+| Shift assignment or modification | Assigned employee, with dates, local start/end times, and timezone |
+| Account creation or profile/reporting update | Affected active account holder |
+| Password reset or password change | Affected active account holder; passwords are never emailed |
+| Leave-balance adjustment | Affected employee |
+| Policy/allowance update or department override removal | Affected active employees, excluding the editing HR user |
+| Holiday added or removed | Active employees using that calendar, excluding the editing HR user |
+| Recent missing attendance or a clock session open over 18 hours | Employee and eligible approvers |
+| Shift conflict | Approver or scheduler who needs to resolve it |
 
-Emails include the request number, leave type, dates, day portion, update message, and application sign-in link. Leave reasons are omitted; decision comments are included in decision updates. Account, attendance, shift, and balance-adjustment alerts remain in-app.
+Leave emails include the request number, leave type, dates, day portion, update message, and application sign-in link. Leave reasons are omitted; decision comments are included in decision updates. Shift emails include local start/end dates and times with the application timezone. Account creation/reset emails direct the employee to obtain their temporary password separately from HR.
+
+Missing-attendance emails cover newly detected alerts for today or yesterday in the application timezone. Older catch-up records remain in-app to avoid sending historical email batches. Inactive recipients are skipped. Routine clock-in/out, login/logout, report views, and unused template/calendar or empty department creation do not send emails. Saving an unchanged policy does not send another policy announcement.
 
 Set these values in the private `.env` file on the host computer:
 
@@ -59,7 +72,7 @@ EMAIL_FROM_NAME=Leave Management
 
 Use a **Brevo API key** and a verified sender address. Set `APP_ORIGIN` to an address recipients can reach, then rebuild and restart the application. The [email setup guide](docs/EMAIL-SETUP.md) covers sender verification, configuration, testing, and troubleshooting. Brevo offers a free plan with sending limits; account setup and applicable provider limits still apply.
 
-Messages are saved in a SQLite outbox with the leave transaction and sent in background batches every five seconds. Provider or network failures retry with increasing delays, and pending messages survive restarts. Email delivery requires internet access and the running host application. Email is disabled by default; enabling it does not email historical in-app notifications. Live delivery must be checked with your own credentials and sender account.
+Messages are saved in a SQLite outbox with the business transaction and sent in background batches every five seconds. Provider or network failures retry with increasing delays, and pending messages survive restarts. Email delivery requires internet access and the running host application. Email is disabled by default; enabling it does not email historical in-app notifications. Live delivery must be checked with your own credentials and sender account. If email is already configured on another computer, update the source, rebuild, and restart there while preserving its `.env`, database, and backups; no additional email settings are needed for these events.
 
 ## Presentation preparation
 
@@ -101,7 +114,7 @@ Attendance coverage includes multi-year outages, persisted progress across resta
 
 Backup tests also cover committed WAL data, verified secondary copies, retention boundaries, failed copies, invalid snapshots, and preserving recovery points during restore.
 
-Email tests use a mocked Brevo transport and cover recipient routing, decisions/cancellations, opt-in configuration, transaction rollback, HTML escaping, provider/network failures, retry delays, overlapping batches, shutdown, and migration/restart recovery. They do not send real emails.
+Email tests use a mocked Brevo transport and cover leave/shift/account events, password secrecy, balance updates, department/calendar audience selection, attendance deduplication and historical exclusions, opt-in configuration, transaction rollback, HTML escaping, provider/network failures, retry delays, overlapping batches, shutdown, and migration/restart recovery. They do not send real emails.
 
 Browser acceptance tests run the built application with a separate temporary database:
 

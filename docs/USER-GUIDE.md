@@ -83,7 +83,7 @@ Choose an employee name for daily records and **Download CSV** for the summary. 
 
 **Notifications** displays your latest 100 messages, including request submission/decisions, cancellations, adjustments, shifts, missing attendance, and clock exceptions. Use **Mark read** to acknowledge them; older records remain in the database.
 
-If the administrator enables [email notifications](EMAIL-SETUP.md), leave/WFH submissions also email the assigned manager (or eligible HR fallback), and employees receive confirmations, decisions, and cancellation updates. Email may be delayed while the host or internet connection is unavailable. In-app notifications remain available independently.
+If the administrator enables [email notifications](EMAIL-SETUP.md), leave/WFH submissions email the assigned manager (or eligible HR fallback), and employees receive confirmations, decisions, and cancellation updates. Employees also receive shift assignments/modifications, account and password updates, balance adjustments, and applicable policy/holiday announcements. Recent missing-attendance and long-open-clock alerts email the employee and eligible approvers. Older attendance catch-up records stay in-app. Policy and holiday announcements exclude the editing HR user and inactive users; employees with department overrides do not receive unrelated company-policy changes. Passwords are provided separately by HR. Email may be delayed while the host or internet connection is unavailable. In-app notifications remain available independently.
 
 HR's **Audit log** shows the latest 200 recorded actions. The database retains the full audit history for account edits, policy/calendar edits, balance changes, leave decisions/corrections, shifts, clock events, and restores.
 

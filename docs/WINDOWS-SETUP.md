@@ -10,10 +10,11 @@ Place the source in a local folder such as `C:\LeaveManagement`. Paths containin
 Set-Location 'C:\LeaveManagement'
 node.exe --version
 npm.cmd --version
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Setup.ps1
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+.\scripts\windows\Setup.ps1
 ```
 
-The execution-policy argument applies to that PowerShell process. It does not change the machine-wide policy. On managed computers, follow the organization’s script policy; the same operations can be run manually with `npm.cmd ci`, `npm.cmd run build`, and `npm.cmd run setup` after copying `.env.example` to `.env`.
+Run the execution-policy command before `Setup.ps1` in the same PowerShell window. This addresses script execution being blocked during setup. `-Scope Process` applies only to the current PowerShell process and resets when the window closes; it does not change the machine-wide policy. On managed computers, follow the organization’s script policy; the same operations can be run manually with `npm.cmd ci`, `npm.cmd run build`, and `npm.cmd run setup` after copying `.env.example` to `.env`.
 
 Setup prompts for the first HR administrator’s name, email, password, and password confirmation. Choose at least 12 characters. There is no default administrator password or public registration. On subsequent setup runs, an existing active HR account is preserved.
 
@@ -22,7 +23,8 @@ Setup prompts for the first HR administrator’s name, email, password, and pass
 ## 2. Start locally
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Start.ps1
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+.\scripts\windows\Start.ps1
 ```
 
 Open **http://localhost:3000**. Use the HR account to create departments and employee accounts. Other computers cannot access the default loopback binding. Keep the terminal and host computer running; sleeping or turning off the host interrupts access.
@@ -146,6 +148,7 @@ A lock file beside the database prevents simultaneous server/setup/restore opera
 
 | Symptom | Action |
 |---|---|
+| `Setup.ps1 cannot be loaded` or script execution is disabled | Run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`, then `.\scripts\windows\Setup.ps1` in the same PowerShell window. |
 | `npm.ps1 cannot be loaded` | Use `npm.cmd`; the included scripts already do. |
 | Node not found after installation | Close and reopen the terminal to refresh PATH. |
 | `EADDRINUSE` | Stop the other server or change `PORT` and `APP_ORIGIN` together. |
